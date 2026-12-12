@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Antigravity MCP Bridge v2.0</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: #1b1b1f;
+      color: #e4e4e7;
+      font-family: "Segoe UI", -apple-system, sans-serif;
+      font-size: 12px;
+      user-select: none;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #2e2e36;
+    }
+    .brand { display: flex; align-items: center; gap: 7px; }
+    .title { font-weight: 600; font-size: 13px; color: #ffffff; }
+    .ver {
+      font-size: 10px;
+      color: #818cf8;
+      background: rgba(99, 102, 241, 0.16);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-weight: 600;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #133926;
+      color: #4ade80;
+    }
+    .badge.offline { background: #3f1d1d; color: #f87171; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .card {
+      background: #24242a;
+      border: 1px solid #34343c;
+      border-radius: 6px;
+      padding: 7px 8px;
+    }
+    .card-label {
+      color: #9ca3af;
+      font-size: 9px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .card-value {
+      font-size: 12px;
+      font-weight: 600;
+      margin-top: 2px;
+      color: #f4f4f5;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      gap: 6px;
+    }
+    .comp-pill {
+      font-size: 11px;
+      color: #a1a1aa;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .comp-pill strong { color: #e4e4e7; }
+    .btn-row { display: flex; gap: 5px; flex-shrink: 0; }
+    button {
+      background: #2c2c34;
+      color: #e4e4e7;
+      border: 1px solid #3f3f4a;
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    button:hover { background: #3a3a46; color: #ffffff; }
+    .log {
+      background: #131316;
+      border: 1px solid #2b2b32;
+      border-radius: 6px;
+      padding: 6px;
+      height: 120px;
+      overflow-y: auto;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+    }
+    .log-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 2px 3px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    }
+    .log-time { color: #71717a; flex-shrink: 0; }
+    .log-tag {
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .tag-ok { background: #143624; color: #4ade80; }
+    .tag-err { background: #451a1a; color: #f87171; }
+    .tag-info { background: #1e293b; color: #93c5fd; }
+    .log-msg { color: #d4d4d8; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <span class="title">Antigravity AE Bridge</span>
+      <span class="ver">v2.0</span>
+    </div>
+    <span id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">Starting...</span></span>
+  </div>
+
+  <div class="stats">
+    <div class="card">
+      <div class="card-label">Endpoint</div>
+      <div class="card-value" id="endpointText">127.0.0.1:8765</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Commands</div>
+      <div class="card-value" id="cmdCount">0</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Last Latency</div>
+      <div class="card-value" id="lastLatency">-- ms</div>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="comp-pill">Comp: <strong id="activeCompName">--</strong></div>
+    <div class="btn-row">
+      <button id="refreshBtn" type="button">Ping AE</button>
+      <button id="clearBtn" type="button">Clear</button>
+    </div>
+  </div>
+
+  <div class="log" id="logBox"></div>
+
+  <script>
+    (function () {
+      var PORT = 8765;
+      var HOST = "127.0.0.1";
+      var MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap
+      var startedAt = Date.now();
+      var commandCount = 0;
+      var errorCount = 0;
+      var statusBadge = document.getElementById("statusBadge");
+      var statusText = document.getElementById("statusText");
+      var cmdCountEl = document.getElementById("cmdCount");
+      var lastLatencyEl = document.getElementById("lastLatency");
+      var activeCompEl = document.getElementById("activeCompName");
+      var logBox = document.getElementById("logBox");
+
+      function addLog(tag, msg) {
+        var now = new Date().toLocaleTimeString();
+        var row = document.createElement("div");
+        row.className = "log-row";
+        var cls = tag === "OK" ? "tag-ok" : (tag === "ERR" ? "tag-err" : "tag-info");
+        row.innerHTML =
+          '<span class="log-time">' + now + '</span>' +
+          '<span class="log-tag ' + cls + '">' + tag + '</span>' +
+          '<span class="log-msg"></span>';
+        row.querySelector(".log-msg").textContent = msg;
+        logBox.insertBefore(row, logBox.firstChild);
+        while (logBox.childNodes.length > 60) {
+          logBox.removeChild(logBox.lastChild);
+        }
+      }
+
+      function setStatus(online, text) {
+        statusText.textContent = text;
+        if (online) statusBadge.classList.remove("offline");
+        else statusBadge.classList.add("offline");
+      }
+
+      function evalExtendScript(script, callback) {
+        if (window.__adobe_cep__ && typeof window.__adobe_cep__.evalScript === "function") {
+          window.__adobe_cep__.evalScript(script, function (res) {
+            callback(null, res);
+          });
+        } else {
+          callback(new Error("window.__adobe_cep__.evalScript is not available"));
+        }
+      }
+
+      function refreshCompInfo() {
+        var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : 'None'; return app.version + '||' + c; })();";
+        evalExtendScript(probe, function (err, res) {
+          if (!err && res && res.indexOf("||") !== -1) {
+            var parts = res.split("||");
+            activeCompEl.textContent = parts[1] || "None";
+            addLog("INFO", "AE " + parts[0] + " ready (Comp: " + parts[1] + ")");
+          }
+        });
+      }
+
+      document.getElementById("clearBtn").onclick = function () {
+        logBox.innerHTML = "";
+        addLog("INFO", "Log cleared.");
+      };
+      document.getElementById("refreshBtn").onclick = refreshCompInfo;
+
+      var nodeReq = (window.cep_node && window.cep_node.require)
+        ? window.cep_node.require
+        : (typeof require === "function" ? require : null);
+
+      if (!nodeReq) {
+        setStatus(false, "Node Disabled");
+        addLog("ERR", "Node.js runtime not available in CEP context.");
+        return;
+      }
+
+      var http = nodeReq("http");
+      var fs = nodeReq("fs");
+      var path = nodeReq("path");
+      var os = nodeReq("os");
+      var crypto = nodeReq("crypto");
+
+      function getTokenPath() {
+        var base = process.env.LOCALAPPDATA || os.tmpdir();
+        var dir = path.join(base, "AntigravityAEMCP");
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        return path.join(dir, "bridge_token.txt");
+      }
+
+      function loadOrCreateToken() {
+        if (process.env.AE_MCP_AUTH_TOKEN && process.env.AE_MCP_AUTH_TOKEN.trim().length >= 32) {
+          return process.env.AE_MCP_AUTH_TOKEN.trim();
+        }
+        var tokPath = getTokenPath();
+        try {
+          if (fs.existsSync(tokPath)) {
+            var existing = fs.readFileSync(tokPath, "utf8").trim();
+            if (existing.length >= 32) return existing;
+          }
+        } catch (_) {}
+        var generated = crypto.randomBytes(32).toString("hex");
+        try {
+          fs.writeFileSync(tokPath, generated, { encoding: "utf8", mode: 0o600 });
+        } catch (_) {}
+        return generated;
+      }
+
+      var authToken = loadOrCreateToken();
+
+      function isAuthorized(req) {
+        // Reload token from disk if rotated by server.py
+        try {
+          var tokPath = getTokenPath();
+          if (fs.existsSync(tokPath)) {
+            var diskTok = fs.readFileSync(tokPath, "utf8").trim();
+            if (diskTok.length >= 32) authToken = diskTok;
+          }
+        } catch (_) {}
+
+        var provided = req.headers["x-ae-mcp-token"];
+        if (!provided || typeof provided !== "string") return false;
+        var a = Buffer.from(provided, "utf8");
+        var b = Buffer.from(authToken, "utf8");
+        if (a.length !== b.length) return false;
+        try {
+          return crypto.timingSafeEqual(a, b);
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function isValidHost(req) {
+        var host = String(req.headers.host || "").toLowerCase();
+        return host === "127.0.0.1:" + PORT || host === "localhost:" + PORT;
+      }
+
+      var server = http.createServer(function (req, res) {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+
+        // Block cross-origin browser requests and DNS rebinding
+        if (req.headers.origin) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ ok: false, error: "Cross-origin requests are forbidden." }));
+          return;
+        }
+        if (!isValidHost(req)) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ ok: false, error: "Invalid Host header." }));
+          return;
+        }
+        if (!isAuthorized(req)) {
+          res.writeHead(401);
+          res.end(JSON.stringify({ ok: false, error: "Unauthorized: missing or invalid X-AE-MCP-Token." }));
+          return;
+        }
+
+        if (req.method === "GET" && (req.url === "/health" || req.url === "/status" || req.url === "/")) {
+          var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : null; return JSON.stringify({ ver: app.version, comp: c }); })();";
+          evalExtendScript(probe, function (err, raw) {
+            var aeVersion = null;
+            var activeComp = null;
+            if (!err && raw) {
+              try {
+                var p = JSON.parse(raw);
+                aeVersion = p.ver;
+                activeComp = p.comp;
+                activeCompEl.textContent = activeComp || "None";
+              } catch (_) {}
+            }
+            res.writeHead(200);
+            res.end(JSON.stringify({
+              ok: true,
+              version: "2.0.0",
+              bridge: "cep-http",
+              auth: "token",
+              port: PORT,
+              aeVersion: aeVersion,
+              activeComp: activeComp,
+              commandsExecuted: commandCount,
+              errors: errorCount,
+              uptimeSec: Math.floor((Date.now() - startedAt) / 1000)
+            }));
+          });
+          return;
+        }
+
+        if (req.method === "POST" && req.url === "/eval") {
+          var chunks = [];
+          var totalBytes = 0;
+          var aborted = false;
+
+          req.on("data", function (chunk) {
+            if (aborted) return;
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_BODY_BYTES) {
+              aborted = true;
+              res.writeHead(413);
+              res.end(JSON.stringify({ ok: false, error: "Payload too large (max 2 MB)." }));
+              req.destroy();
+              return;
+            }
+            chunks.push(chunk);
+          });
+
+          req.on("end", function () {
+            if (aborted) return;
+            var tStart = Date.now();
+            var bodyStr = Buffer.concat(chunks).toString("utf8");
+            var payload;
+            try {
+              payload = JSON.parse(bodyStr);
+            } catch (e) {
+              res.writeHead(400);
+              res.end(JSON.stringify({ ok: false, error: "Invalid JSON payload: " + e.message }));
+              return;
+            }
+
+            var script = payload && payload.script;
+            if (!script || typeof script !== "string") {
+              res.writeHead(400);
+              res.end(JSON.stringify({ ok: false, error: "Missing 'script' field" }));
+              return;
+            }
+
+            commandCount += 1;
+            cmdCountEl.textContent = String(commandCount);
+            var label = payload.label || "ExtendScript";
+
+            evalExtendScript(script, function (err, rawResult) {
+              var ms = Date.now() - tStart;
+              lastLatencyEl.textContent = ms + " ms";
+
+              if (err) {
+                errorCount += 1;
+                addLog("ERR", label + " (" + ms + "ms): " + err.message);
+                res.writeHead(500);
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+                return;
+              }
+              if (rawResult === "EvalScript error.") {
+                errorCount += 1;
+                addLog("ERR", label + " (" + ms + "ms): EvalScript error");
+                res.writeHead(200);
+                res.end(JSON.stringify({
+                  ok: false,
+                  error: "ExtendScript threw an unhandled EvalScript error."
+                }));
+                return;
+              }
+              try {
+                var parsed = JSON.parse(rawResult);
+                if (parsed && parsed.ok === false) {
+                  errorCount += 1;
+                  addLog("ERR", label + " (" + ms + "ms): " + (parsed.error || "failed"));
+                } else {
+                  addLog("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
+                }
+                res.writeHead(200);
+                res.end(rawResult);
+              } catch (_) {
+                addLog("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
+                res.writeHead(200);
+                res.end(JSON.stringify({ ok: true, result: rawResult }));
+              }
+            });
+          });
+          return;
+        }
+
+        res.writeHead(404);
+        res.end(JSON.stringify({ ok: false, error: "Not found" }));
+      });
+
+      server.on("error", function (err) {
+        if (err && err.code === "EADDRINUSE") {
+          setStatus(true, "Active (Daemon)");
+          addLog("INFO", "Port " + PORT + " is already served by the background daemon inside After Effects.");
+          refreshCompInfo();
+        } else {
+          setStatus(false, "Error");
+          addLog("ERR", "Server error: " + (err ? err.message : "unknown"));
+        }
+      });
+
+      server.listen(PORT, HOST, function () {
+        setStatus(true, "Secured");
+        addLog("INFO", "Bridge v2.0 listening on http://" + HOST + ":" + PORT + " (token auth enabled)");
+        refreshCompInfo();
+      });
+    })();
+  </script>
+</body>
+</html>

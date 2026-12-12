@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets & local runtime files
+.env
+.env.*
+bridge_token.txt
+*.token
+
+# After Effects / media artifacts
+*.aep
+*.aepx
+*.png
+*.jpg
+*.jpeg
+*.mp4
+*.mov
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
