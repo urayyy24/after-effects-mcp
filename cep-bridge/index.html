@@ -243,19 +243,33 @@
       var path = nodeReq("path");
       var os = nodeReq("os");
       var crypto = nodeReq("crypto");
+      var nodeProcess = (typeof process !== "undefined" && process)
+        ? process
+        : ((window.cep_node && window.cep_node.process) ? window.cep_node.process : { env: {} });
 
-      function getTokenPath() {
-        var base = process.env.LOCALAPPDATA || os.tmpdir();
+      function getDataDir() {
+        var base = (nodeProcess.env && nodeProcess.env.LOCALAPPDATA) || os.tmpdir();
         var dir = path.join(base, "AntigravityAEMCP");
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });
         }
-        return path.join(dir, "bridge_token.txt");
+        return dir;
+      }
+
+      function writeBridgeLog(line) {
+        try {
+          var logFile = path.join(getDataDir(), "bridge.log");
+          fs.appendFileSync(logFile, "[" + new Date().toISOString() + "] " + line + "\n", "utf8");
+        } catch (_) {}
+      }
+
+      function getTokenPath() {
+        return path.join(getDataDir(), "bridge_token.txt");
       }
 
       function loadOrCreateToken() {
-        if (process.env.AE_MCP_AUTH_TOKEN && process.env.AE_MCP_AUTH_TOKEN.trim().length >= 32) {
-          return process.env.AE_MCP_AUTH_TOKEN.trim();
+        if (nodeProcess.env && nodeProcess.env.AE_MCP_AUTH_TOKEN && nodeProcess.env.AE_MCP_AUTH_TOKEN.trim().length >= 32) {
+          return nodeProcess.env.AE_MCP_AUTH_TOKEN.trim();
         }
         var tokPath = getTokenPath();
         try {
@@ -322,22 +336,20 @@
         }
 
         if (req.method === "GET" && (req.url === "/health" || req.url === "/status" || req.url === "/")) {
-          var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : null; return JSON.stringify({ ver: app.version, comp: c }); })();";
+          var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : ''; return app.version + '||' + c; })();";
           evalExtendScript(probe, function (err, raw) {
             var aeVersion = null;
             var activeComp = null;
-            if (!err && raw) {
-              try {
-                var p = JSON.parse(raw);
-                aeVersion = p.ver;
-                activeComp = p.comp;
-                activeCompEl.textContent = activeComp || "None";
-              } catch (_) {}
+            if (!err && raw && raw.indexOf("||") !== -1) {
+              var parts = raw.split("||");
+              aeVersion = parts[0] || null;
+              activeComp = parts[1] || null;
+              activeCompEl.textContent = activeComp || "None";
             }
             res.writeHead(200);
             res.end(JSON.stringify({
               ok: true,
-              version: "2.0.0",
+              version: "2.0.1",
               bridge: "cep-http",
               auth: "token",
               port: PORT,
@@ -442,16 +454,19 @@
         if (err && err.code === "EADDRINUSE") {
           setStatus(true, "Active (Daemon)");
           addLog("INFO", "Port " + PORT + " is already served by the background daemon inside After Effects.");
+          writeBridgeLog("Panel attached; port " + PORT + " already served by background daemon.");
           refreshCompInfo();
         } else {
           setStatus(false, "Error");
           addLog("ERR", "Server error: " + (err ? err.message : "unknown"));
+          writeBridgeLog("Server error: " + (err ? err.message : "unknown"));
         }
       });
 
       server.listen(PORT, HOST, function () {
         setStatus(true, "Secured");
-        addLog("INFO", "Bridge v2.0 listening on http://" + HOST + ":" + PORT + " (token auth enabled)");
+        addLog("INFO", "Bridge v2.0.1 listening on http://" + HOST + ":" + PORT + " (token auth enabled)");
+        writeBridgeLog("Bridge v2.0.1 listening on http://" + HOST + ":" + PORT);
         refreshCompInfo();
       });
     })();

@@ -34,6 +34,7 @@
                     <AutoVisible>false</AutoVisible>
                     <StartOn>
                         <Event>com.adobe.csxs.events.ApplicationInitialized</Event>
+                        <Event>com.adobe.csxs.events.ApplicationActivate</Event>
                         <Event>applicationActivate</Event>
                         <Event>com.adobe.csxs.events.AppOnline</Event>
                     </StartOn>

@@ -114,6 +114,7 @@ def get_or_create_bridge_token() -> str:
 
 AE_SUPPORT_DIR = discover_ae_support_dir()
 AFTERFX_EXE = AE_SUPPORT_DIR / "AfterFX.exe"
+AFTERFX_COM = AE_SUPPORT_DIR / "AfterFX.com"
 AERENDER_EXE = AE_SUPPORT_DIR / "aerender.exe"
 CEP_BRIDGE_URL = os.environ.get("AE_MCP_BRIDGE_URL", "http://127.0.0.1:8765")
 IPC_TEMP_DIR = Path(tempfile.gettempdir()) / "antigravity_ae_mcp"
@@ -427,10 +428,13 @@ function __agyResolveProperty(layer, propPath) {
 # ---------------------------------------------------------------------------
 
 def is_afterfx_running() -> bool:
-    """Check if AfterFX.exe process is currently running on Windows."""
+    """Check if the main After Effects GUI process is currently running on Windows."""
+    if check_cep_bridge(timeout=0.35) is not None:
+        return True
     try:
+        # Filter >100 MB working set so orphaned `-r` launcher stubs (~30-50 MB) aren't mistaken for the live AE GUI
         res = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq AfterFX.exe", "/NH"],
+            ["tasklist", "/FI", "IMAGENAME eq AfterFX.exe", "/FI", "MEMUSAGE gt 100000", "/NH"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -525,9 +529,11 @@ def run_extendscript(
 ) -> Dict[str, Any]:
     """
     Execute ExtendScript in After Effects.
-    1. First attempts fast execution over the authenticated CEP HTTP bridge (127.0.0.1:8765).
+    1. First attempts fast execution over the authenticated CEP HTTP bridge (127.0.0.1:8765)
+       with zero window focus stealing or minimization.
     2. If CEP HTTP bridge is unreachable, ensures AfterFX.exe is running (launching
-       it if auto_launch=True) and executes via `AfterFX.exe -r <script.jsx>`.
+       it if auto_launch=True) and executes via `AfterFX.com -r <script.jsx>`
+       (console wrapper that avoids minimizing After Effects' GUI window).
     """
     # 1. Try fast authenticated CEP HTTP Bridge first
     wrapped_http = build_wrapped_jsx(jsx_body, undo_name=undo_name, result_file=None)
@@ -543,16 +549,25 @@ def run_extendscript(
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=min(timeout, 15.0)) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 parsed["transport"] = "cep-http"
                 return parsed
+    except urllib.error.HTTPError as http_err:
+        if http_err.code in (401, 403):
+            return {
+                "ok": False,
+                "error": (
+                    f"CEP HTTP Bridge rejected authentication (HTTP {http_err.code}). "
+                    "Restart After Effects once so it loads the latest bridge token."
+                ),
+            }
     except Exception:
         pass
 
-    # 2. Fallback to AfterFX.exe -r <temp_script.jsx>
+    # 2. Fallback to AfterFX.com -r <temp_script.jsx> (avoids GUI minimization caused by AfterFX.exe -r)
     if not AFTERFX_EXE.exists():
         return {
             "ok": False,
@@ -567,14 +582,16 @@ def run_extendscript(
                 "error": "After Effects is not currently running. Call `ae_launch` first or set auto_launch=True.",
             }
         subprocess.Popen([str(AFTERFX_EXE)])
-        # Wait for AfterFX to initialize
+        # Wait for AfterFX & CEP bridge to initialize
         start_wait = time.time()
-        while time.time() - start_wait < 25.0:
+        while time.time() - start_wait < 30.0:
             if check_cep_bridge(timeout=0.5):
                 # CEP bridge came online during launch!
                 return run_extendscript(jsx_body, undo_name=undo_name, label=label, timeout=timeout, auto_launch=False)
             if is_afterfx_running():
-                time.sleep(2.0)
+                time.sleep(2.5)
+                if check_cep_bridge(timeout=0.5):
+                    return run_extendscript(jsx_body, undo_name=undo_name, label=label, timeout=timeout, auto_launch=False)
                 break
             time.sleep(0.5)
 
@@ -585,10 +602,23 @@ def run_extendscript(
     wrapped_cli = build_wrapped_jsx(jsx_body, undo_name=undo_name, result_file=res_file)
     jsx_file.write_text(wrapped_cli, encoding="utf-8-sig")
 
+    cli_runner = AFTERFX_COM if AFTERFX_COM.exists() else AFTERFX_EXE
+    cli_proc = None
     try:
-        subprocess.Popen(
-            [str(AFTERFX_EXE), "-r", str(jsx_file)],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        popen_kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            # Hide only the console wrapper window without altering After Effects' GUI window state
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+            popen_kwargs["startupinfo"] = si
+        cli_proc = subprocess.Popen(
+            [str(cli_runner), "-r", str(jsx_file)],
+            **popen_kwargs,
         )
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -598,7 +628,7 @@ def run_extendscript(
                     if txt:
                         data = json.loads(txt)
                         if isinstance(data, dict):
-                            data["transport"] = "afterfx-cli"
+                            data["transport"] = "afterfx-com" if cli_runner == AFTERFX_COM else "afterfx-cli"
                             return data
                 except Exception:
                     pass
@@ -607,11 +637,17 @@ def run_extendscript(
         return {
             "ok": False,
             "error": (
-                f"Timed out after {timeout}s waiting for After Effects 2023 to execute script. "
-                "Make sure After Effects is not blocked by a modal dialog."
+                f"Timed out after {timeout}s waiting for After Effects to execute script. "
+                "Make sure After Effects is not blocked by a modal dialog, and open Window > Extensions > Antigravity MCP Bridge for instant execution."
             ),
         }
     finally:
+        if cli_proc is not None and cli_proc.poll() is None:
+            try:
+                cli_proc.terminate()
+                cli_proc.wait(timeout=2)
+            except Exception:
+                pass
         for f in (jsx_file, res_file, Path(str(res_file) + ".tmp")):
             try:
                 if f.exists():
@@ -2765,7 +2801,7 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 },
                 "serverInfo": {
                     "name": "after-effects-2023",
-                    "version": "2.0.0",
+                    "version": "2.0.1",
                 },
             },
         }

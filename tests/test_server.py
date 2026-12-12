@@ -32,7 +32,7 @@ class TestAfterEffectsMCP(unittest.TestCase):
             "method": "initialize",
             "params": {"protocolVersion": "2024-11-05"},
         })
-        self.assertEqual(init["result"]["serverInfo"]["version"], "2.0.0")
+        self.assertEqual(init["result"]["serverInfo"]["version"], "2.0.1")
         self.assertIn("resources", init["result"]["capabilities"])
         self.assertIn("prompts", init["result"]["capabilities"])
 
@@ -69,6 +69,8 @@ class TestAfterEffectsMCP(unittest.TestCase):
         self.assertIn("req.headers.origin", html, "Bridge must reject cross-origin browser requests")
         self.assertIn("isValidHost", html, "Bridge must validate Host header against DNS rebinding")
         self.assertIn("MAX_BODY_BYTES", html, "Bridge must enforce request body size cap")
+        self.assertNotIn("return JSON.stringify({ ver: app.version", html, "ExtendScript probe must be pure ES3 (no JSON.stringify)")
+        self.assertTrue(hasattr(server, "AFTERFX_COM"), "Server must define AfterFX.com non-minimizing CLI fallback")
 
     def test_security_script_and_preset_extension_validation(self):
         res_bad_script = server.handle_tool_call("ae_run_installed_script", {"scriptName": r"C:\Windows\System32\calc.exe"})
