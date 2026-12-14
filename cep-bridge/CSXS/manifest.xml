@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="6.0"
     ExtensionBundleId="com.antigravity.ae-mcp"
-    ExtensionBundleVersion="2.0.0"
+    ExtensionBundleVersion="2.1.0"
     ExtensionBundleName="Antigravity MCP Bridge"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
     <ExtensionList>
-        <Extension Id="com.antigravity.ae-mcp.daemon" Version="2.0.0" />
-        <Extension Id="com.antigravity.ae-mcp.panel" Version="2.0.0" />
+        <Extension Id="com.antigravity.ae-mcp.daemon" Version="2.1.0" />
+        <Extension Id="com.antigravity.ae-mcp.panel" Version="2.1.0" />
     </ExtensionList>
     <ExecutionEnvironment>
         <HostList>
@@ -68,12 +68,12 @@
                     <Menu>Antigravity MCP Bridge</Menu>
                     <Geometry>
                         <Size>
-                            <Width>340</Width>
-                            <Height>280</Height>
+                            <Width>380</Width>
+                            <Height>420</Height>
                         </Size>
                         <MinSize>
                             <Width>240</Width>
-                            <Height>160</Height>
+                            <Height>260</Height>
                         </MinSize>
                     </Geometry>
                 </UI>

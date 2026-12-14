@@ -248,7 +248,7 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ae_add_custom_shape_path",
-        "description": "Create a custom vector Shape Layer from explicit Bezier vertices/tangents (lines, waves, graphs, arrows, custom polygons) with solid or gradient fill, dashed/round strokes, Trim Paths, Wiggle Paths, and Repeater.",
+        "description": "Create a custom vector Shape Layer from explicit Bezier vertices/tangents, an SVG path string (`svgPath`), an `.svg` file (`svgFilePath`), or a traced image silhouette (`imagePath`), with solid or gradient fill, dashed/round strokes, Trim Paths, Wiggle Paths, Merge Paths, Offset Paths, Round Corners, and Repeater.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -256,10 +256,16 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
                 "name": {"type": "string", "description": "Layer name (default: 'Vector Path')."},
                 "vertices": {
                     "type": "array",
-                    "description": "List of [x, y] path vertices relative to layer center, e.g. [[-300, 0], [0, -120], [300, 0]].",
+                    "description": "List of [x, y] path vertices relative to layer center, e.g. [[-300, 0], [0, -120], [300, 0]]. Omit if providing svgPath/svgFilePath/imagePath.",
                 },
                 "inTangents": {"type": "array", "description": "Optional list of [ix, iy] incoming Bezier tangents per vertex."},
                 "outTangents": {"type": "array", "description": "Optional list of [ox, oy] outgoing Bezier tangents per vertex."},
+                "svgPath": {"type": "string", "description": "Optional SVG path `d` string (supports M/L/H/V/C/S/Q/T/A/Z)."},
+                "svgFilePath": {"type": "string", "description": "Optional path to an `.svg` file."},
+                "imagePath": {"type": "string", "description": "Optional path to a PNG/JPG/WebP silhouette to trace into smooth cubic-Bezier vector paths."},
+                "targetSize": {"type": "array", "items": {"type": "number"}, "description": "Optional [width, height] to fit svgPath/imagePath into (centered at [0,0])."},
+                "simplifyTolerance": {"type": "number", "description": "Contour simplification tolerance in px for imagePath (default: 2.0)."},
+                "smoothness": {"type": "number", "description": "Bezier curve smoothing 0..1 for imagePath (default: 0.35)."},
                 "closed": {"type": "boolean", "description": "Close the vector path (default: false)."},
                 "fillColor": {"description": "Optional solid fill color [r,g,b] or '#RRGGBB'. Omit or null for no fill."},
                 "fillOpacity": {"type": "number", "description": "Fill opacity 0..100 (default: 100)."},
@@ -271,13 +277,17 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
                 "dashGap": {"type": "number", "description": "Optional gap length between dashes in px."},
                 "addTrimPaths": {"type": "boolean", "description": "Add Trim Paths operator (default: false)."},
                 "addWigglePaths": {"type": "boolean", "description": "Add Wiggle Paths operator for organic hand-drawn wobble (default: false)."},
+                "mergePaths": {"type": "string", "enum": ["merge", "add", "subtract", "intersect", "exclude"], "description": "Optional Merge Paths boolean mode."},
+                "offsetPaths": {"type": "number", "description": "Optional Offset Paths amount in pixels (+ expands, - shrinks)."},
+                "roundCorners": {"type": "number", "description": "Optional Round Corners modifier radius in pixels."},
+                "gradientColors": {"type": "array", "description": "Optional 2-4 hex/RGB colors for scriptable Gradient Ramp (2) or 4-Color Gradient (3-4)."},
+                "gradientType": {"type": "string", "enum": ["linear", "radial"], "description": "Gradient ramp type for 2-color gradient (default: 'linear')."},
                 "repeater": {
                     "type": "object",
                     "description": "Optional Repeater config: { copies: int, position?: [x,y], rotation?: deg, scale?: [sx,sy], startOpacity?: 100, endOpacity?: 100 }.",
                 },
                 "position": {"type": "array", "items": {"type": "number"}, "description": "Layer position [x, y] (defaults to comp center)."},
             },
-            "required": ["vertices"],
         },
     },
     {
@@ -1355,8 +1365,19 @@ def handle_extra_tool(
         return run_extendscript(jsx, undo_name="Apply Bezier Curve", label="ae_apply_bezier_curve")
 
     if name == "ae_add_custom_shape_path":
+        resolved_shapes = None
+        if args.get("svgPath") or args.get("svgFilePath") or args.get("imagePath"):
+            try:
+                from ae_roadmap_paths import resolve_paths_input
+                resolved_shapes = resolve_paths_input(args, default_center_at_origin=True)["shapes"]
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        elif not args.get("vertices"):
+            return {"ok": False, "error": "Provide 'vertices', 'svgPath', 'svgFilePath', or 'imagePath'."}
+
         jsx = f"""
         var args = {js_val(args)};
+        var tracedShapes = {js_val(resolved_shapes)};
         var comp = __agyFindComp(args.compName);
         var lyr = comp.layers.addShape();
         lyr.name = args.name || "Vector Path";
@@ -1366,13 +1387,34 @@ def handle_extra_tool(
         grp.name = "Path Group";
         var contents = grp.property("ADBE Vectors Group");
 
-        var pathProp = contents.addProperty("ADBE Vector Shape - Group");
-        var shp = new Shape();
-        shp.vertices = args.vertices;
-        if (args.inTangents) shp.inTangents = args.inTangents;
-        if (args.outTangents) shp.outTangents = args.outTangents;
-        shp.closed = Boolean(args.closed);
-        pathProp.property("ADBE Vector Shape").setValue(shp);
+        var hasTracedHoles = false;
+        if (tracedShapes && tracedShapes.length > 0) {{
+            for (var ti = 0; ti < tracedShapes.length; ti++) {{
+                var sd = tracedShapes[ti];
+                if (sd.isHole) hasTracedHoles = true;
+                var pp = contents.addProperty("ADBE Vector Shape - Group");
+                pp.name = (sd.isHole ? "Hole " : "Path ") + (ti + 1);
+                var sObj = new Shape();
+                sObj.vertices = sd.vertices;
+                sObj.inTangents = sd.inTangents;
+                sObj.outTangents = sd.outTangents;
+                sObj.closed = Boolean(sd.closed);
+                pp.property("ADBE Vector Shape").setValue(sObj);
+            }}
+        }} else {{
+            var pathProp = contents.addProperty("ADBE Vector Shape - Group");
+            var shp = new Shape();
+            shp.vertices = args.vertices;
+            if (args.inTangents) shp.inTangents = args.inTangents;
+            if (args.outTangents) shp.outTangents = args.outTangents;
+            shp.closed = Boolean(args.closed);
+            pathProp.property("ADBE Vector Shape").setValue(shp);
+        }}
+
+        if (hasTracedHoles && !args.mergePaths && tracedShapes.length > 1) {{
+            var autoMp = contents.addProperty("ADBE Vector Filter - Merge");
+            autoMp.property("ADBE Vector Merge Type").setValue(5); // Exclude Intersections for vector holes
+        }}
 
         if (args.strokeColor !== null) {{
             var stroke = contents.addProperty("ADBE Vector Graphic - Stroke");
@@ -1393,10 +1435,12 @@ def handle_extra_tool(
             }}
         }}
 
-        if (args.fillColor !== undefined && args.fillColor !== null) {{
+        var wantsGrad = Boolean(args.gradientColors && args.gradientColors.length >= 2);
+        if ((args.fillColor !== undefined && args.fillColor !== null) || (wantsGrad && args.strokeColor === null)) {{
             var fill = contents.addProperty("ADBE Vector Graphic - Fill");
-            fill.property("ADBE Vector Fill Color").setValue(__agyNormalizeColor(args.fillColor, [0.3, 0.6, 1.0]));
+            fill.property("ADBE Vector Fill Color").setValue(__agyNormalizeColor(args.fillColor, wantsGrad ? [1, 1, 1] : [0.3, 0.6, 1.0]));
             if (args.fillOpacity !== undefined) fill.property("ADBE Vector Fill Opacity").setValue(Number(args.fillOpacity));
+            if (hasTracedHoles) {{ try {{ fill.property("ADBE Vector Fill Rule").setValue(2); }} catch (_) {{}} }}
         }}
 
         if (args.addTrimPaths) {{
@@ -1404,6 +1448,19 @@ def handle_extra_tool(
         }}
         if (args.addWigglePaths) {{
             contents.addProperty("ADBE Vector Filter - Roughen");
+        }}
+        if (args.mergePaths) {{
+            var mMap = {{ "merge": 1, "add": 2, "subtract": 3, "intersect": 4, "exclude": 5 }};
+            var mp = contents.addProperty("ADBE Vector Filter - Merge");
+            mp.property("ADBE Vector Merge Type").setValue(mMap[String(args.mergePaths).toLowerCase()] || 1);
+        }}
+        if (args.offsetPaths !== undefined && args.offsetPaths !== null) {{
+            var op = contents.addProperty("ADBE Vector Filter - Offset");
+            op.property("ADBE Vector Offset Amount").setValue(Number(args.offsetPaths));
+        }}
+        if (args.roundCorners !== undefined && args.roundCorners !== null) {{
+            var rc = contents.addProperty("ADBE Vector Filter - RC");
+            rc.property("ADBE Vector RoundCorner Radius").setValue(Number(args.roundCorners));
         }}
         if (args.repeater) {{
             var rep = contents.addProperty("ADBE Vector Filter - Repeater");
@@ -1418,6 +1475,35 @@ def handle_extra_tool(
 
         var pos = args.position || [comp.width / 2, comp.height / 2];
         lyr.property("ADBE Transform Group").property("ADBE Position").setValue(pos);
+        if (args.gradientColors && args.gradientColors.length >= 2) {{
+            var gCols = args.gradientColors;
+            var gType = String(args.gradientType || "linear").toLowerCase();
+            var rectB = lyr.sourceRectAtTime(comp.time, false);
+            var x0 = (comp.width / 2.0) + rectB.left, x1 = x0 + rectB.width;
+            var y0 = (comp.height / 2.0) + rectB.top, y1 = y0 + rectB.height;
+            if (rectB.width <= 0 || rectB.height <= 0) {{ x0 = comp.width * 0.25; x1 = comp.width * 0.75; y0 = comp.height * 0.25; y1 = comp.height * 0.75; }}
+            var fxP = lyr.property("ADBE Effect Parade");
+            if (gCols.length === 2) {{
+                var rmp = fxP.addProperty("ADBE Ramp");
+                rmp.name = "Shape Gradient";
+                rmp.property("ADBE Ramp-0001").setValue(gType === "radial" ? [(x0 + x1) / 2, (y0 + y1) / 2] : [x0, y0]);
+                rmp.property("ADBE Ramp-0002").setValue(__agyNormalizeColor(gCols[0], [0.2, 0.4, 1.0]));
+                rmp.property("ADBE Ramp-0003").setValue([x1, y1]);
+                rmp.property("ADBE Ramp-0004").setValue(__agyNormalizeColor(gCols[1], [0.9, 0.2, 0.6]));
+                rmp.property("ADBE Ramp-0005").setValue(gType === "radial" ? 2 : 1);
+            }} else {{
+                var g4 = fxP.addProperty("ADBE 4ColorGradient");
+                g4.name = "Shape 4-Color Gradient";
+                g4.property("ADBE 4ColorGradient-0001").setValue([x0, y0]);
+                g4.property("ADBE 4ColorGradient-0002").setValue(__agyNormalizeColor(gCols[0], [0.4, 0.4, 1.0]));
+                g4.property("ADBE 4ColorGradient-0003").setValue([x1, y0]);
+                g4.property("ADBE 4ColorGradient-0004").setValue(__agyNormalizeColor(gCols[1], [0.9, 0.3, 0.6]));
+                g4.property("ADBE 4ColorGradient-0005").setValue([x0, y1]);
+                g4.property("ADBE 4ColorGradient-0006").setValue(__agyNormalizeColor(gCols[2], [0.1, 0.8, 0.6]));
+                g4.property("ADBE 4ColorGradient-0007").setValue([x1, y1]);
+                g4.property("ADBE 4ColorGradient-0008").setValue(__agyNormalizeColor(gCols[Math.min(3, gCols.length - 1)], [1.0, 0.7, 0.2]));
+            }}
+        }}
         return __agySerializeLayerSummary(lyr);
         """
         return run_extendscript(jsx, undo_name="Add Custom Shape Path", label="ae_add_custom_shape_path")

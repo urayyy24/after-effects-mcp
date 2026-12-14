@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
 """
-Adobe After Effects 2023 MCP Server (v2.0) for Antigravity
+Adobe After Effects 2023 MCP Server (v2.1) for Antigravity
 ==========================================================
-Provides 49 comprehensive Model Context Protocol (MCP) tools, 3 live MCP
-Resources, and 5 workflow MCP Prompts to inspect, build, animate, preview,
-and render compositions in Adobe After Effects 2023 on Windows.
+Provides 66 comprehensive Model Context Protocol (MCP) tools, 3 live MCP
+Resources, and 5 workflow MCP Prompts to inspect, build, animate, trace,
+preview, and render compositions in Adobe After Effects 2023 on Windows.
 
 Architecture (Dual-Transport Bridge):
 1. Primary Transport (CEP HTTP Bridge on 127.0.0.1:8765):
    Executes ExtendScript inside After Effects in <15ms with zero window focus
-   stealing via the bundled `com.antigravity.ae-mcp` CEP extension.
-2. Fallback Transport (`AfterFX.exe -r <temp_script.jsx>`):
-   Automatically used whenever the CEP HTTP port is not yet listening. Executes
-   the generated `.jsx` script via AfterFX IPC and reads the UTF-8 JSON result file.
+   stealing via the bundled `com.antigravity.ae-mcp` CEP extension (with FIFO
+   queueing, token auth, and live telemetry/control panel).
+2. Fallback Transport (`AfterFX.com -r <temp_script.jsx>`):
+   Automatically used whenever the CEP HTTP port is not yet listening. Uses the
+   console wrapper with hidden `STARTUPINFO` so After Effects never minimizes.
 3. Headless Render Transport (`aerender.exe`):
    Used for background rendering of saved `.aep` compositions.
 """
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -39,6 +42,42 @@ from ae_extensions import (
     get_prompt_messages,
     handle_extra_tool,
 )
+from ae_roadmap_tools import ROADMAP_TOOLS, handle_roadmap_tool
+from ae_profiles import (
+    VALID_PROFILES,
+    get_profile_tools,
+    is_legacy_tool_allowed,
+    normalize_profile,
+    resolve_merged_tool_call,
+)
+
+ACTIVE_PROFILE: str = normalize_profile(os.environ.get("AE_MCP_PROFILE", "full"))
+
+
+def set_active_profile(profile: str) -> str:
+    """Switch active MCP profile ('lightweight', 'normal', or 'full')."""
+    global ACTIVE_PROFILE
+    ACTIVE_PROFILE = normalize_profile(profile)
+    return ACTIVE_PROFILE
+
+
+def get_active_tools(profile: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return the token-optimized merged tool schemas for the active (or specified) profile."""
+    return get_profile_tools(profile or ACTIVE_PROFILE)
+
+
+def get_active_resources(profile: Optional[str] = None) -> List[Dict[str, Any]]:
+    p = normalize_profile(profile or ACTIVE_PROFILE)
+    if p == "lightweight":
+        return [r for r in MCP_RESOURCES if r.get("uri") != "ae://installed/inventory"]
+    return MCP_RESOURCES
+
+
+def get_active_prompts(profile: Optional[str] = None) -> List[Dict[str, Any]]:
+    p = normalize_profile(profile or ACTIVE_PROFILE)
+    if p == "lightweight":
+        return []
+    return MCP_PROMPTS
 
 # ---------------------------------------------------------------------------
 # Auto-Discovery, Paths & Per-User Bridge Auth Token
@@ -445,8 +484,19 @@ def is_afterfx_running() -> bool:
         return False
 
 
+def _is_loopback_bridge_url(url: str) -> bool:
+    """Verify the configured bridge URL targets loopback only so auth tokens can never leak off-machine."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
 def check_cep_bridge(timeout: float = 0.8) -> Optional[Dict[str, Any]]:
     """Ping the local CEP HTTP bridge inside After Effects."""
+    if not _is_loopback_bridge_url(CEP_BRIDGE_URL):
+        return None
     try:
         token = get_or_create_bridge_token()
         req = urllib.request.Request(
@@ -535,37 +585,47 @@ def run_extendscript(
        it if auto_launch=True) and executes via `AfterFX.com -r <script.jsx>`
        (console wrapper that avoids minimizing After Effects' GUI window).
     """
-    # 1. Try fast authenticated CEP HTTP Bridge first
+    # 1. Try fast authenticated CEP HTTP Bridge first (loopback-only token guard)
     wrapped_http = build_wrapped_jsx(jsx_body, undo_name=undo_name, result_file=None)
-    try:
-        token = get_or_create_bridge_token()
-        payload_bytes = json.dumps({"script": wrapped_http, "label": label}).encode("utf-8")
-        req = urllib.request.Request(
-            f"{CEP_BRIDGE_URL}/eval",
-            data=payload_bytes,
-            headers={
-                "Content-Type": "application/json",
-                "X-AE-MCP-Token": token,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                parsed["transport"] = "cep-http"
-                return parsed
-    except urllib.error.HTTPError as http_err:
-        if http_err.code in (401, 403):
-            return {
-                "ok": False,
-                "error": (
-                    f"CEP HTTP Bridge rejected authentication (HTTP {http_err.code}). "
-                    "Restart After Effects once so it loads the latest bridge token."
-                ),
-            }
-    except Exception:
-        pass
+    if _is_loopback_bridge_url(CEP_BRIDGE_URL):
+        try:
+            token = get_or_create_bridge_token()
+            payload_bytes = json.dumps({"script": wrapped_http, "label": label}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{CEP_BRIDGE_URL}/eval",
+                data=payload_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-AE-MCP-Token": token,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    parsed["transport"] = "cep-http"
+                    return parsed
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 503:
+                return {
+                    "ok": False,
+                    "paused": True,
+                    "error": (
+                        "Antigravity MCP Bridge is currently PAUSED by the user in After Effects. "
+                        "Click 'Resume' in the Antigravity MCP Bridge panel to allow commands again."
+                    ),
+                }
+            if http_err.code in (401, 403):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"CEP HTTP Bridge rejected authentication (HTTP {http_err.code}). "
+                        "Restart After Effects once so it loads the latest bridge token."
+                    ),
+                }
+        except Exception:
+            pass
 
     # 2. Fallback to AfterFX.com -r <temp_script.jsx> (avoids GUI minimization caused by AfterFX.exe -r)
     if not AFTERFX_EXE.exists():
@@ -903,6 +963,28 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "boolean",
                     "description": "If true, adds a Trim Paths operator to the shape group.",
                 },
+                "mergePaths": {
+                    "type": "string",
+                    "enum": ["merge", "add", "subtract", "intersect", "exclude"],
+                    "description": "Optional Merge Paths boolean mode.",
+                },
+                "offsetPaths": {
+                    "type": "number",
+                    "description": "Optional Offset Paths amount in pixels (+ expands, - shrinks).",
+                },
+                "roundCorners": {
+                    "type": "number",
+                    "description": "Optional Round Corners modifier radius in pixels.",
+                },
+                "gradientColors": {
+                    "type": "array",
+                    "description": "Optional 2-4 hex/RGB colors to apply a scriptable Gradient Ramp (2 colors) or 4-Color Gradient (3-4 colors) onto the shape layer.",
+                },
+                "gradientType": {
+                    "type": "string",
+                    "enum": ["linear", "radial"],
+                    "description": "Gradient ramp type when gradientColors has 2 colors (default: 'linear').",
+                },
             },
         },
     },
@@ -990,7 +1072,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ae_set_layer_mask",
-        "description": "Create or modify a mask on a layer (rectangle, ellipse, or custom polygon vertices) with mask mode, feather, opacity, expansion, and inverted settings.",
+        "description": "Create or modify a mask on a layer (rectangle, ellipse, custom Bezier polygon, SVG path `d` string, or traced raster image silhouette with automatic outer ADD / inner SUBTRACT hole ordering) with mask mode, feather, opacity, expansion, and inverted settings.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -999,18 +1081,25 @@ TOOLS: List[Dict[str, Any]] = [
                 "maskName": {"type": "string", "description": "Optional name for the mask."},
                 "shapeType": {
                     "type": "string",
-                    "enum": ["rectangle", "ellipse", "custom"],
-                    "description": "Mask shape type (default: 'rectangle').",
+                    "enum": ["rectangle", "ellipse", "custom", "svg", "image"],
+                    "description": "Mask shape type (default: 'rectangle'; auto-switches when svgPath/svgFilePath/imagePath is provided).",
                 },
                 "rect": {
                     "type": "array",
                     "items": {"type": "number"},
-                    "description": "[x, y, width, height] in layer coordinates for rectangle/ellipse mask.",
+                    "description": "[x, y, width, height] in layer coordinates for rectangle/ellipse mask, or target bounding rect when fitting svgPath/imagePath.",
                 },
                 "vertices": {
                     "type": "array",
                     "description": "For 'custom' shapeType, array of [x, y] vertex coordinates, e.g. [[0,0],[500,0],[500,500],[0,500]].",
                 },
+                "inTangents": {"type": "array", "description": "Optional [ix, iy] relative incoming Bezier tangents for 'custom' shapeType."},
+                "outTangents": {"type": "array", "description": "Optional [ox, oy] relative outgoing Bezier tangents for 'custom' shapeType."},
+                "svgPath": {"type": "string", "description": "Optional SVG path `d` string (supports M/L/H/V/C/S/Q/T/A/Z) converted to AE Bezier mask(s)."},
+                "svgFilePath": {"type": "string", "description": "Optional path to an `.svg` file whose paths are converted to AE Bezier mask(s)."},
+                "imagePath": {"type": "string", "description": "Optional path to a PNG/JPG/WebP silhouette to trace into smooth cubic-Bezier masks."},
+                "simplifyTolerance": {"type": "number", "description": "Contour simplification tolerance in px for imagePath (default: 2.0)."},
+                "smoothness": {"type": "number", "description": "Bezier curve smoothing 0..1 for imagePath (default: 0.35)."},
                 "maskMode": {
                     "type": "string",
                     "enum": ["NONE", "ADD", "SUBTRACT", "INTERSECT", "LIGHTEN", "DARKEN", "DIFFERENCE"],
@@ -1372,18 +1461,35 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["code"],
         },
     },
-] + EXTRA_TOOLS
+] + EXTRA_TOOLS + ROADMAP_TOOLS
 
 
 # ---------------------------------------------------------------------------
 # Tool Handlers
 # ---------------------------------------------------------------------------
 
-def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def handle_tool_call(name: str, args: Dict[str, Any], profile: Optional[str] = None) -> Dict[str, Any]:
+    active_p = normalize_profile(profile or ACTIVE_PROFILE)
+    mapped_name, mapped_args, early_err = resolve_merged_tool_call(name, args or {}, active_p)
+    if early_err is not None:
+        return early_err
+    if mapped_name is not None:
+        name = mapped_name
+        args = mapped_args
+    elif not is_legacy_tool_allowed(name, active_p):
+        return {
+            "ok": False,
+            "error": f"Tool '{name}' is not enabled in the '{active_p}' profile. Switch to 'normal' or 'full'.",
+        }
+    return _dispatch_internal_tool(name, args or {})
+
+
+def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "ae_status":
         running = is_afterfx_running()
         cep = check_cep_bridge(timeout=0.6) if running else None
         status_info: Dict[str, Any] = {
+            "profile": ACTIVE_PROFILE,
             "installed": AFTERFX_EXE.exists(),
             "afterfxExe": str(AFTERFX_EXE),
             "aerenderExe": str(AERENDER_EXE),
@@ -1711,15 +1817,17 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             }}
         }}
 
-        if (args.strokeColor || (args.strokeWidth && Number(args.strokeWidth) > 0)) {{
+        var hasStroke = Boolean(args.strokeColor || (args.strokeWidth && Number(args.strokeWidth) > 0));
+        if (hasStroke) {{
             var stroke = vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Graphic - Stroke");
             stroke.property("ADBE Vector Stroke Color").setValue(__agyNormalizeColor(args.strokeColor, [1, 1, 1]));
             stroke.property("ADBE Vector Stroke Width").setValue(args.strokeWidth !== undefined ? Number(args.strokeWidth) : 4);
         }}
 
-        if (args.fillColor !== null) {{
+        var wantsGrad = Boolean(args.gradientColors && args.gradientColors.length >= 2);
+        if (args.fillColor !== null || (wantsGrad && !hasStroke)) {{
             var fill = vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Graphic - Fill");
-            fill.property("ADBE Vector Fill Color").setValue(__agyNormalizeColor(args.fillColor, [0.25, 0.55, 1.0]));
+            fill.property("ADBE Vector Fill Color").setValue(__agyNormalizeColor(args.fillColor, wantsGrad ? [1, 1, 1] : [0.25, 0.55, 1.0]));
             if (args.fillOpacity !== undefined) {{
                 fill.property("ADBE Vector Fill Opacity").setValue(Number(args.fillOpacity));
             }}
@@ -1728,11 +1836,54 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if (args.addTrimPaths) {{
             vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Filter - Trim");
         }}
+        if (args.mergePaths) {{
+            var mMap = {{ "merge": 1, "add": 2, "subtract": 3, "intersect": 4, "exclude": 5 }};
+            var mp = vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Filter - Merge");
+            mp.property("ADBE Vector Merge Type").setValue(mMap[String(args.mergePaths).toLowerCase()] || 1);
+        }}
+        if (args.offsetPaths !== undefined && args.offsetPaths !== null) {{
+            var op = vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Filter - Offset");
+            op.property("ADBE Vector Offset Amount").setValue(Number(args.offsetPaths));
+        }}
+        if (args.roundCorners !== undefined && args.roundCorners !== null) {{
+            var rc = vecGroup.property("ADBE Vectors Group").addProperty("ADBE Vector Filter - RC");
+            rc.property("ADBE Vector RoundCorner Radius").setValue(Number(args.roundCorners));
+        }}
 
         if (args.position) {{
             lyr.property("ADBE Transform Group").property("ADBE Position").setValue(args.position);
         }} else {{
             lyr.property("ADBE Transform Group").property("ADBE Position").setValue([comp.width / 2, comp.height / 2]);
+        }}
+
+        if (args.gradientColors && args.gradientColors.length >= 2) {{
+            var gCols = args.gradientColors;
+            var gType = String(args.gradientType || "linear").toLowerCase();
+            var rectB = lyr.sourceRectAtTime(comp.time, false);
+            var x0 = (comp.width / 2.0) + rectB.left, x1 = x0 + rectB.width;
+            var y0 = (comp.height / 2.0) + rectB.top, y1 = y0 + rectB.height;
+            if (rectB.width <= 0 || rectB.height <= 0) {{ x0 = comp.width * 0.25; x1 = comp.width * 0.75; y0 = comp.height * 0.25; y1 = comp.height * 0.75; }}
+            var fxP = lyr.property("ADBE Effect Parade");
+            if (gCols.length === 2) {{
+                var rmp = fxP.addProperty("ADBE Ramp");
+                rmp.name = "Shape Gradient";
+                rmp.property("ADBE Ramp-0001").setValue(gType === "radial" ? [(x0 + x1) / 2, (y0 + y1) / 2] : [x0, y0]);
+                rmp.property("ADBE Ramp-0002").setValue(__agyNormalizeColor(gCols[0], [0.2, 0.4, 1.0]));
+                rmp.property("ADBE Ramp-0003").setValue([x1, y1]);
+                rmp.property("ADBE Ramp-0004").setValue(__agyNormalizeColor(gCols[1], [0.9, 0.2, 0.6]));
+                rmp.property("ADBE Ramp-0005").setValue(gType === "radial" ? 2 : 1);
+            }} else {{
+                var g4 = fxP.addProperty("ADBE 4ColorGradient");
+                g4.name = "Shape 4-Color Gradient";
+                g4.property("ADBE 4ColorGradient-0001").setValue([x0, y0]);
+                g4.property("ADBE 4ColorGradient-0002").setValue(__agyNormalizeColor(gCols[0], [0.4, 0.4, 1.0]));
+                g4.property("ADBE 4ColorGradient-0003").setValue([x1, y0]);
+                g4.property("ADBE 4ColorGradient-0004").setValue(__agyNormalizeColor(gCols[1], [0.9, 0.3, 0.6]));
+                g4.property("ADBE 4ColorGradient-0005").setValue([x0, y1]);
+                g4.property("ADBE 4ColorGradient-0006").setValue(__agyNormalizeColor(gCols[2], [0.1, 0.8, 0.6]));
+                g4.property("ADBE 4ColorGradient-0007").setValue([x1, y1]);
+                g4.property("ADBE 4ColorGradient-0008").setValue(__agyNormalizeColor(gCols[Math.min(3, gCols.length - 1)], [1.0, 0.7, 0.2]));
+            }}
         }}
 
         return __agySerializeLayerSummary(lyr);
@@ -1854,12 +2005,66 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         return run_extendscript(jsx, undo_name="Modify Layer", label="ae_modify_layer")
 
     if name == "ae_set_layer_mask":
+        resolved_shapes = None
+        if args.get("svgPath") or args.get("svgFilePath") or args.get("imagePath"):
+            try:
+                from ae_roadmap_paths import resolve_paths_input
+                path_args = dict(args)
+                if args.get("rect") and not path_args.get("targetRect"):
+                    path_args["targetRect"] = args["rect"]
+                resolved_shapes = resolve_paths_input(path_args, default_center_at_origin=False)["shapes"]
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         jsx = f"""
         var args = {js_val(args)};
+        var tracedShapes = {js_val(resolved_shapes)};
         var comp = __agyFindComp(args.compName);
         var lyr = __agyFindLayer(comp, args.layer);
         var maskParade = lyr.property("ADBE Mask Parade");
         if (!maskParade) throw new Error("Layer '" + lyr.name + "' does not support masks.");
+
+        function applyMaskSettings(mAtom, isHoleOverride) {{
+            if (args.inverted !== undefined) mAtom.inverted = Boolean(args.inverted);
+            if (isHoleOverride === true) {{
+                mAtom.maskMode = MaskMode.SUBTRACT;
+            }} else if (args.maskMode) {{
+                var mm = String(args.maskMode).toUpperCase();
+                if (MaskMode[mm] !== undefined) mAtom.maskMode = MaskMode[mm];
+            }} else if (isHoleOverride === false) {{
+                mAtom.maskMode = MaskMode.ADD;
+            }}
+            if (args.feather !== undefined) {{
+                var fVal = (typeof args.feather === "number") ? [args.feather, args.feather] : args.feather;
+                mAtom.property("ADBE Mask Feather").setValue(fVal);
+            }}
+            if (args.opacity !== undefined) mAtom.property("ADBE Mask Opacity").setValue(Number(args.opacity));
+            if (args.expansion !== undefined) mAtom.property("ADBE Mask Offset").setValue(Number(args.expansion));
+        }}
+
+        if (tracedShapes && tracedShapes.length > 0) {{
+            var created = [];
+            for (var ti = 0; ti < tracedShapes.length; ti++) {{
+                var sd = tracedShapes[ti];
+                var mName = args.maskName ? (tracedShapes.length > 1 ? (String(args.maskName) + " " + (ti + 1)) : String(args.maskName)) : ((sd.isHole ? "Hole Mask " : "Path Mask ") + (ti + 1));
+                var mAtom = maskParade.addProperty("ADBE Mask Atom");
+                mAtom.name = mName;
+                var mShp = new Shape();
+                mShp.vertices = sd.vertices;
+                mShp.inTangents = sd.inTangents;
+                mShp.outTangents = sd.outTangents;
+                mShp.closed = Boolean(sd.closed);
+                mAtom.property("ADBE Mask Shape").setValue(mShp);
+                applyMaskSettings(mAtom, Boolean(sd.isHole));
+                created.push({{ name: mAtom.name, index: mAtom.propertyIndex, mode: sd.isHole ? "SUBTRACT" : "ADD", vertices: sd.vertices.length }});
+            }}
+            return {{
+                layer: lyr.name,
+                maskCount: created.length,
+                masks: created
+            }};
+        }}
+
         var mask = null;
         if (args.maskName) {{
             mask = maskParade.property(String(args.maskName));
@@ -1874,6 +2079,8 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         var rx = Number(r[0]), ry = Number(r[1]), rw = Number(r[2]), rh = Number(r[3]);
         if (st === "custom" && args.vertices && args.vertices.length >= 3) {{
             myShape.vertices = args.vertices;
+            if (args.inTangents) myShape.inTangents = args.inTangents;
+            if (args.outTangents) myShape.outTangents = args.outTangents;
             myShape.closed = true;
         }} else if (st === "ellipse") {{
             var cx = rx + rw / 2, cy = ry + rh / 2;
@@ -1887,17 +2094,7 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             myShape.closed = true;
         }}
         mask.property("ADBE Mask Shape").setValue(myShape);
-        if (args.inverted !== undefined) mask.inverted = Boolean(args.inverted);
-        if (args.maskMode) {{
-            var mm = String(args.maskMode).toUpperCase();
-            if (MaskMode[mm] !== undefined) mask.maskMode = MaskMode[mm];
-        }}
-        if (args.feather !== undefined) {{
-            var fVal = (typeof args.feather === "number") ? [args.feather, args.feather] : args.feather;
-            mask.property("ADBE Mask Feather").setValue(fVal);
-        }}
-        if (args.opacity !== undefined) mask.property("ADBE Mask Opacity").setValue(Number(args.opacity));
-        if (args.expansion !== undefined) mask.property("ADBE Mask Offset").setValue(Number(args.expansion));
+        applyMaskSettings(mask, null);
         return {{
             layer: lyr.name,
             maskName: mask.name,
@@ -2529,25 +2726,33 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         return run_extendscript(jsx, label="ae_run_installed_script")
 
     if name == "ae_apply_ease_and_wizz":
-        curve = str(args.get("curve", "expo")).lower()
-        direction = str(args.get("direction", "inout")).lower()
-        keys = str(args.get("keys", "all")).lower()
+        curve = str(args.get("curve", "expo")).lower().strip()
+        direction = str(args.get("direction", "inout")).lower().strip()
+        keys = str(args.get("keys", "all")).lower().strip()
         curvaceous = bool(args.get("curvaceous", False))
 
-        easing_dir = AE_SUPPORT_DIR / "Scripts" / "ScriptUI Panels" / "easingExpressions"
+        # Strict allowlist validation to prevent path traversal (hyphens allowed in keys like 'start-and-end')
+        if not (re.fullmatch(r"[a-z0-9]+", curve) and re.fullmatch(r"[a-z]+", direction) and re.fullmatch(r"[a-z0-9-]+", keys)):
+            return {"ok": False, "error": "Invalid Ease and Wizz curve, direction, or keys parameter."}
+
+        easing_dir = (AE_SUPPORT_DIR / "Scripts" / "ScriptUI Panels" / "easingExpressions").resolve()
         if not easing_dir.exists():
             return {"ok": False, "error": f"Ease and Wizz easingExpressions folder not found at {easing_dir}"}
 
         flavor = "curvaceous" if curvaceous else "easeandwizz"
-        fname = f"{curve}-{direction}-{flavor}-{keys}.txt"
-        fpath = easing_dir / fname
-        if not fpath.exists():
-            # Fallback to easeandwizz-all if curvaceous/key combination doesn't exist (e.g. elastic/back)
-            fpath = easing_dir / f"{curve}-{direction}-easeandwizz-{keys}.txt"
-            if not fpath.exists():
-                fpath = easing_dir / f"{curve}-{direction}-easeandwizz-all.txt"
-        if not fpath.exists():
-            return {"ok": False, "error": f"Ease and Wizz expression file not found: {fname}"}
+        candidates = [
+            f"{curve}-{direction}-{flavor}-{keys}.txt",
+            f"{curve}-{direction}-easeandwizz-{keys}.txt",
+            f"{curve}-{direction}-easeandwizz-all.txt",
+        ]
+        fpath: Optional[Path] = None
+        for cand_name in candidates:
+            cand = (easing_dir / cand_name).resolve()
+            if cand.is_relative_to(easing_dir) and cand.is_file():
+                fpath = cand
+                break
+        if fpath is None:
+            return {"ok": False, "error": f"Ease and Wizz expression file not found: {candidates[0]}"}
 
         expr_code = fpath.read_text(encoding="utf-8", errors="replace")
         jsx = f"""
@@ -2718,6 +2923,10 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if extra_result is not None:
         return extra_result
 
+    roadmap_result = handle_roadmap_tool(name, args, run_extendscript)
+    if roadmap_result is not None:
+        return roadmap_result
+
     return {"ok": False, "error": f"Unknown tool: {name}"}
 
 
@@ -2800,8 +3009,8 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "prompts": {"listChanged": False},
                 },
                 "serverInfo": {
-                    "name": "after-effects-2023",
-                    "version": "2.0.1",
+                    "name": f"after-effects-2023-{ACTIVE_PROFILE}" if ACTIVE_PROFILE != "full" else "after-effects-2023",
+                    "version": "2.1.0",
                 },
             },
         }
@@ -2810,10 +3019,10 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": get_active_tools()}}
 
     if method == "resources/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": MCP_RESOURCES}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": get_active_resources()}}
 
     if method == "resources/read":
         uri = params.get("uri", "")
@@ -2827,7 +3036,7 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             }
 
     if method == "prompts/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": MCP_PROMPTS}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": get_active_prompts()}}
 
     if method == "prompts/get":
         p_name = params.get("name", "")
@@ -2848,10 +3057,16 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             outcome = handle_tool_call(tool_name, tool_args)
             images = outcome.pop("_mcp_images", None) if isinstance(outcome, dict) else None
             is_err = not bool(outcome.get("ok", True))
+            # Compact JSON saves extra response tokens across all profiles (strictly minified in lightweight)
+            text_payload = (
+                json.dumps(outcome, separators=(",", ":"), ensure_ascii=False)
+                if ACTIVE_PROFILE == "lightweight"
+                else json.dumps(outcome, ensure_ascii=False)
+            )
             content_blocks: List[Dict[str, Any]] = [
                 {
                     "type": "text",
-                    "text": json.dumps(outcome, indent=2, ensure_ascii=False),
+                    "text": text_payload,
                 }
             ]
             if images:
@@ -2889,7 +3104,21 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def main() -> None:
+def main(profile: Optional[str] = None) -> None:
+    # Support CLI flag `--profile lightweight|normal|full` or explicit launcher arg
+    cli_profile = profile
+    if cli_profile is None:
+        argv = sys.argv[1:]
+        for idx, tok in enumerate(argv):
+            if tok == "--profile" and idx + 1 < len(argv):
+                cli_profile = argv[idx + 1]
+                break
+            if tok.startswith("--profile="):
+                cli_profile = tok.split("=", 1)[1]
+                break
+    if cli_profile:
+        set_active_profile(cli_profile)
+
     stdin = sys.stdin.buffer
     use_content_length = False
 

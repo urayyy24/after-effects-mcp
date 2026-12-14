@@ -47,7 +47,7 @@ def enable_cep_debug_mode() -> None:
 
 
 def main() -> None:
-    print("=== Adobe After Effects MCP Server v2.0 Installer ===")
+    print("=== Adobe After Effects MCP Server v2.1 Installer ===")
     ae_dir = server.discover_ae_support_dir()
     print(f"Detected After Effects Support Files: {ae_dir}")
     if not (ae_dir / "AfterFX.exe").exists():
@@ -70,8 +70,12 @@ def main() -> None:
             }
         }
     }
-    print("\nAdd this to your MCP config (e.g. ~/.gemini/config/mcp_config.json):\n")
+    print("\nChoose one of the 3 token-optimized MCP versions for your mcp_config.json:")
+    print("  1. Lightweight (~1.7k tokens, 10 tools): core 2D basics only -> server_lightweight.py")
+    print("  2. Normal      (~5.0k tokens, 16 tools): full 2D + motion/rigs + basic 3D -> server_normal.py")
+    print("  3. Full        (~5.7k tokens, 18 tools): all 66 capabilities merged -> server_full.py (or server.py)\n")
     print(json.dumps(snippet, indent=2))
+    print("\nOr point args at server_lightweight.py / server_normal.py / server_full.py (or add '--profile', 'normal').")
     print("\nNext steps:")
     print("1. Open After Effects -> Edit > Preferences > Scripting & Expressions.")
     print("2. Enable 'Allow Scripts to Write Files and Access Network'.")

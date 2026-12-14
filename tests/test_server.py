@@ -12,18 +12,37 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_DIR))
 
 import ae_extensions  # noqa: E402
+import ae_profiles  # noqa: E402
+import ae_roadmap_3d  # noqa: E402
+import ae_roadmap_fx  # noqa: E402
+import ae_roadmap_paths  # noqa: E402
+import ae_roadmap_tools  # noqa: E402
 import server  # noqa: E402
 
 
 class TestAfterEffectsMCP(unittest.TestCase):
+    def setUp(self):
+        server.set_active_profile("full")
+
+    def tearDown(self):
+        server.set_active_profile("full")
+
     def test_tool_registry_integrity(self):
         names = [t["name"] for t in server.TOOLS]
         self.assertEqual(len(names), len(set(names)), "Duplicate tool names found")
-        self.assertEqual(len(names), 49)
+        self.assertEqual(len(names), 66)
         for tool in server.TOOLS:
             self.assertIn("description", tool)
             self.assertIn("inputSchema", tool)
             self.assertEqual(tool["inputSchema"].get("type"), "object")
+        for prof in ae_profiles.VALID_PROFILES:
+            ptools = ae_profiles.get_profile_tools(prof)
+            pnames = [t["name"] for t in ptools]
+            self.assertEqual(len(pnames), len(set(pnames)), f"Duplicate tool names in profile {prof}")
+            for t in ptools:
+                props = t["inputSchema"].get("properties", {})
+                for req in t["inputSchema"].get("required", []):
+                    self.assertIn(req, props, f"{prof}.{t['name']} requires missing prop {req}")
 
     def test_mcp_protocol_endpoints(self):
         init = server.handle_jsonrpc_request({
@@ -32,12 +51,12 @@ class TestAfterEffectsMCP(unittest.TestCase):
             "method": "initialize",
             "params": {"protocolVersion": "2024-11-05"},
         })
-        self.assertEqual(init["result"]["serverInfo"]["version"], "2.0.1")
+        self.assertEqual(init["result"]["serverInfo"]["version"], "2.1.0")
         self.assertIn("resources", init["result"]["capabilities"])
         self.assertIn("prompts", init["result"]["capabilities"])
 
         tlist = server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        self.assertEqual(len(tlist["result"]["tools"]), 49)
+        self.assertEqual(len(tlist["result"]["tools"]), 18)
 
         rlist = server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
         self.assertEqual(len(rlist["result"]["resources"]), 3)
@@ -67,10 +86,18 @@ class TestAfterEffectsMCP(unittest.TestCase):
         self.assertIn("timingSafeEqual", html, "Bridge must use constant-time token comparison")
         self.assertIn("x-ae-mcp-token", html, "Bridge must enforce X-AE-MCP-Token authentication")
         self.assertIn("req.headers.origin", html, "Bridge must reject cross-origin browser requests")
+        self.assertIn("sec-fetch-site", html, "Bridge must reject browser cross-site Sec-Fetch-Site requests")
         self.assertIn("isValidHost", html, "Bridge must validate Host header against DNS rebinding")
         self.assertIn("MAX_BODY_BYTES", html, "Bridge must enforce request body size cap")
+        self.assertIn("MAX_LOG_FILE_BYTES", html, "Bridge must cap rolling log file size")
+        self.assertIn("enqueueExtendScript", html, "Bridge must serialize evalScript calls via FIFO queue")
+        self.assertIn("/telemetry", html, "Bridge must expose live daemon telemetry for visible panel sync")
+        self.assertIn("/control", html, "Bridge must expose pause/resume/undo/purge controls")
         self.assertNotIn("return JSON.stringify({ ver: app.version", html, "ExtendScript probe must be pure ES3 (no JSON.stringify)")
         self.assertTrue(hasattr(server, "AFTERFX_COM"), "Server must define AfterFX.com non-minimizing CLI fallback")
+        self.assertTrue(server._is_loopback_bridge_url("http://127.0.0.1:8765"))
+        self.assertTrue(server._is_loopback_bridge_url("http://localhost:8765"))
+        self.assertFalse(server._is_loopback_bridge_url("http://evil.example.com:8765"))
 
     def test_security_script_and_preset_extension_validation(self):
         res_bad_script = server.handle_tool_call("ae_run_installed_script", {"scriptName": r"C:\Windows\System32\calc.exe"})
@@ -81,12 +108,29 @@ class TestAfterEffectsMCP(unittest.TestCase):
         self.assertFalse(res_bad_preset["ok"])
         self.assertIn(".ffx", res_bad_preset["error"])
 
+        res_traversal = server.handle_tool_call(
+            "ae_apply_ease_and_wizz",
+            {"layer": 1, "propertyPath": "Position", "curve": "../../secret"},
+        )
+        self.assertFalse(res_traversal["ok"])
+        self.assertIn("Invalid", res_traversal["error"])
+
     def test_no_personal_paths_or_secrets(self):
         files_to_scan = [
             REPO_DIR / "server.py",
+            REPO_DIR / "server_lightweight.py",
+            REPO_DIR / "server_normal.py",
+            REPO_DIR / "server_full.py",
+            REPO_DIR / "ae_profiles.py",
             REPO_DIR / "ae_extensions.py",
+            REPO_DIR / "ae_roadmap_tools.py",
+            REPO_DIR / "ae_roadmap_3d.py",
+            REPO_DIR / "ae_roadmap_fx.py",
+            REPO_DIR / "ae_roadmap_paths.py",
             REPO_DIR / "install.py",
             REPO_DIR / "README.md",
+            REPO_DIR / "INSTALL.md",
+            REPO_DIR / "ROADMAP.md",
             REPO_DIR / "cep-bridge" / "index.html",
             REPO_DIR / "cep-bridge" / "CSXS" / "manifest.xml",
         ]
@@ -136,6 +180,442 @@ class TestAfterEffectsMCP(unittest.TestCase):
                 self.assertIsNotNone(res)
                 self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
         self.assertEqual(len(captured), 16)
+
+    def test_roadmap_batch1_tools_jsx_and_validation(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        bad_scale = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_retime_keyframes",
+            {"layer": 1, "propertyPath": "Position", "timeScale": 0},
+            mock_run,
+        )
+        self.assertFalse(bad_scale["ok"])
+        self.assertIn("timeScale", bad_scale["error"])
+
+        bad_base = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_version_up_project",
+            {"basePath": "   "},
+            mock_run,
+        )
+        self.assertFalse(bad_base["ok"])
+        self.assertIn("basePath", bad_base["error"])
+
+        cases = [
+            ("ae_version_up_project", {"digits": 3}),
+            ("ae_get_keyframes", {"layer": 1, "propertyPath": "Position"}),
+            ("ae_retime_keyframes", {"layer": 1, "propertyPath": "Scale", "reverse": True, "timeScale": 0.5, "offsetSeconds": 1.0}),
+            ("ae_sequence_layers", {"layers": [1, 2, 3], "overlapSeconds": 0.4, "crossfade": True, "fadeOutOutgoing": True}),
+        ]
+        for name, args in cases:
+            res = ae_roadmap_tools.handle_roadmap_tool(name, args, mock_run)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
+        self.assertEqual(len(captured), 4)
+        self.assertIn("dimensionsSeparated", captured["ae_get_keyframes"])
+        self.assertIn("TwoD_SPATIAL", captured["ae_retime_keyframes"])
+        self.assertIn("clampInf", captured["ae_retime_keyframes"])
+        self.assertIn("effectiveOverlap", captured["ae_sequence_layers"])
+        self.assertIn("skippedLocked", captured["ae_sequence_layers"])
+
+    def test_roadmap_batch2_tools_jsx_and_edge_cases(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        cases = [
+            ("ae_audit_comp_layout", {"titleSafePercent": 10, "anchorTolerancePx": 15, "checkOverlaps": True}),
+            ("ae_name_my_mess", {"renameAll": False, "expressionSafety": "update_references", "dryRun": True}),
+            ("ae_setup_proximity_effector", {"layers": [1, 2, 3], "layoutAxis": "vertical", "spacingPx": 260, "zPopDistance": -100, "maxBlur": 12}),
+        ]
+        for name, args in cases:
+            res = ae_roadmap_tools.handle_roadmap_tool(name, args, mock_run)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
+        self.assertEqual(len(captured), 3)
+        # Verify our bugfixes are present in generated JSX
+        self.assertIn("t >= lyr.outPoint", captured["ae_audit_comp_layout"])
+        self.assertIn("var corners = [", captured["ae_audit_comp_layout"])
+        self.assertIn("layerRefRe", captured["ae_name_my_mess"])
+        self.assertIn("parent.toWorld(value)", captured["ae_setup_proximity_effector"])
+        self.assertIn("length([pA[0], pA[1]], [pB[0], pB[1]])", captured["ae_setup_proximity_effector"])
+
+    def test_roadmap_batch3_tools_jsx_and_validation(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        too_many = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_create_pie_chart",
+            {"slices": [{"label": f"S{i}", "value": 1} for i in range(25)]},
+            mock_run,
+        )
+        self.assertFalse(too_many["ok"])
+        self.assertIn("24", too_many["error"])
+
+        cases = [
+            ("ae_create_master_controller", {
+                "controllerName": "Theme Ctrl",
+                "controls": [{"name": "Accent", "type": "color", "value": "#6366F1"}],
+                "autoLinkColors": [{"controlName": "Accent", "matchColor": "#6366F1"}],
+                "autoLinkEffectParam": {"effectName": "Glow", "paramName": "Glow Intensity", "controlName": "Master Glow"},
+            }),
+            ("ae_create_pie_chart", {
+                "chartName": "Stats",
+                "slices": [{"label": "A", "value": 60, "color": "#6366F1"}, {"label": "B", "value": 40, "color": "#EC4899"}],
+                "donutThicknessPercent": 40,
+                "sliceGap": 1.5,
+                "labelMode": "radial",
+            }),
+            ("ae_setup_orbit_rig", {
+                "mode": "3d",
+                "centerLayer": 1,
+                "layers": [2, 3, 4],
+                "radiusX": 450,
+                "radiusY": 350,
+                "orbitTiltX": 18,
+                "depthOpacityMin": 45,
+            }),
+        ]
+        for name, args in cases:
+            res = ae_roadmap_tools.handle_roadmap_tool(name, args, mock_run)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
+        self.assertEqual(len(captured), 3)
+        self.assertIn("seedVal", captured["ae_create_master_controller"])
+        self.assertIn("sourceRectAtTime(time, false)", captured["ae_create_pie_chart"])
+        self.assertIn("cpProp.dimensionsSeparated", captured["ae_setup_orbit_rig"])
+        self.assertIn("CAMERA_OR_POINT_OF_INTEREST", captured["ae_setup_orbit_rig"])
+
+    def test_roadmap_batch4_3d_tools_and_geometry(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        # Parallax must require explicit cameraMode so agent asks the user first
+        no_mode = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_3d_parallax_scene",
+            {"layers": [1, 2, 3]},
+            mock_run,
+        )
+        self.assertFalse(no_mode["ok"])
+        self.assertTrue(no_mode.get("needsUserInput"))
+
+        bad_radius = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_3d_spatial_layout",
+            {"layout": "ring", "sourceLayer": 1, "count": 6, "radius": 0},
+            mock_run,
+        )
+        self.assertFalse(bad_radius["ok"])
+        self.assertIn("radius", bad_radius["error"])
+
+        # Geometry face counts
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("cube", 300, 300, 300)), 6)
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("room", 800, 500, 800)), 5)
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("corridor", 600, 400, 1200)), 4)
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("pyramid", 300, 400, 300)), 5)
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("triangular_prism", 300, 200, 400)), 5)
+        self.assertEqual(len(ae_roadmap_3d.build_3d_shape_faces("cylinder", 300, 400, 300, 11)), 14)  # rounded to 12 sides + 2 caps
+
+        # Layout point generation across all 4 layouts
+        for ltype in ae_roadmap_3d.LAYOUT_TYPES:
+            pts = ae_roadmap_3d.build_3d_layout_points(ltype, 8, radius=400, facing="outward")
+            self.assertEqual(len(pts), 8)
+            for p in pts:
+                self.assertEqual(len(p["position"]), 3)
+                self.assertNotEqual(p["position"], p["lookAt"])
+
+        cases = [
+            ("ae_3d_parallax_scene", {"cameraMode": "self", "layers": [{"layer": 1, "z": 0}, {"layer": 2, "z": 600}], "depthOfField": True}),
+            ("ae_3d_spatial_layout", {"layout": "helix", "sourceLayer": 1, "count": 10, "radius": 450, "precompose": True}),
+            ("ae_3d_shape_builder", {"shape": "pyramid", "size": 300, "autoShade": True, "shySubLayers": True}),
+        ]
+        for name, args in cases:
+            res = ae_roadmap_tools.handle_roadmap_tool(name, args, mock_run)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
+        self.assertEqual(len(captured), 3)
+        self.assertIn("pivotPos", captured["ae_3d_shape_builder"])
+        self.assertIn('shapeKind === "room"', captured["ae_3d_shape_builder"])
+
+    def test_roadmap_batch5_fx_tools_and_bugfixes(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        # Validation checks
+        no_mod = ae_roadmap_tools.handle_roadmap_tool("ae_add_shape_modifiers", {"layer": 1}, mock_run)
+        self.assertFalse(no_mod["ok"])
+
+        bad_merge = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_add_shape_modifiers", {"layer": 1, "mergePaths": "xor"}, mock_run
+        )
+        self.assertFalse(bad_merge["ok"])
+
+        bad_join = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_add_shape_modifiers", {"layer": 1, "offsetPaths": {"amount": 10, "lineJoin": "sharp"}}, mock_run
+        )
+        self.assertFalse(bad_join["ok"])
+
+        one_col = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_add_shape_modifiers", {"layer": 1, "gradientFill": {"colors": ["#FF0000"]}}, mock_run
+        )
+        self.assertFalse(one_col["ok"])
+
+        bad_rad = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_text_field_effector", {"layer": 1, "falloffRadius": 0}, mock_run
+        )
+        self.assertFalse(bad_rad["ok"])
+
+        # JSX generation for Batch 5 tools + upgraded shape tools
+        cases = [
+            ("ae_add_shape_modifiers", {
+                "layer": 1,
+                "mergePaths": "subtract",
+                "offsetPaths": {"amount": 12, "lineJoin": "round", "copies": 3},
+                "roundCorners": 18,
+                "gradientFill": {"type": "linear", "colors": ["#6366F1", "#EC4899"]},
+                "gradientStroke": {"type": "radial", "width": 6},
+            }),
+            ("ae_text_field_effector", {
+                "layer": 1,
+                "falloffRadius": 260,
+                "pushStrength": 110,
+                "attract": True,
+                "decomposePerCharacter": False,
+            }),
+        ]
+        for name, args in cases:
+            res = ae_roadmap_tools.handle_roadmap_tool(name, args, mock_run)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("ok"), f"Tool {name} failed: {res}")
+
+        # Also test Mode B decomposePerCharacter
+        res_b = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_text_field_effector",
+            {"layer": 1, "decomposePerCharacter": True, "shySubLayers": True},
+            mock_run,
+        )
+        self.assertTrue(res_b.get("ok"))
+
+        # Verify critical Batch 5 bugfixes in generated JSX
+        mod_jsx = captured["ae_add_shape_modifiers"]
+        self.assertIn("(comp.width / 2.0) + rect.left", mod_jsx)
+        self.assertIn("ADBE Vector Filter - Merge", mod_jsx)
+        self.assertIn("ADBE Vector Filter - Offset", mod_jsx)
+        self.assertIn("ADBE Vector Filter - RC", mod_jsx)
+
+        eff_jsx = captured["ae_text_field_effector"]
+        self.assertIn("String(text.sourceText.value)", eff_jsx)
+        self.assertIn("Math.min(falloff, d / Math.abs(pushS))", eff_jsx)
+        self.assertIn("Math.min(mag, d)", eff_jsx)
+        self.assertIn("var basePosLiteral =", eff_jsx)
+        self.assertIn("origRotRad", eff_jsx)
+        self.assertNotIn("srRot.remove()", eff_jsx)
+
+        # Verify upgraded ae_add_custom_shape_path uses layer-space gradient bounds
+        with tempfile.TemporaryDirectory() as td:
+            res_p = ae_extensions.handle_extra_tool(
+                "ae_add_custom_shape_path",
+                {"vertices": [[-100, -50], [100, -50], [100, 50]], "closed": True, "strokeColor": None, "gradientColors": ["#6366F1", "#EC4899"], "roundCorners": 12},
+                mock_run,
+                Path(td),
+            )
+            self.assertTrue(res_p.get("ok"))
+            self.assertIn("(comp.width / 2.0) + rectB.left", captured["ae_add_custom_shape_path"])
+            self.assertIn("wantsGrad && args.strokeColor === null", captured["ae_add_custom_shape_path"])
+
+    def test_roadmap_batch6_paths_and_pixel_art(self):
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        # 1. Shared SVG parser: test M/L/H/V/C/S/Q/T/A(compact flags)/Z + outer/hole ordering
+        donut_svg = (
+            "M 20 20 H 80 V 80 H 20 Z "  # inner hole listed FIRST on purpose
+            "M 0 0 L 100 0 L 100 100 L 0 100 Z"  # outer square listed SECOND
+        )
+        shapes = ae_roadmap_paths.svg_path_to_ae_shapes(donut_svg)
+        self.assertEqual(len(shapes), 2)
+        self.assertFalse(shapes[0]["isHole"], "Outer ADD contour must be sorted first")
+        self.assertTrue(shapes[1]["isHole"], "Inner SUBTRACT hole must be sorted second")
+
+        # Compact arc flags & quadratic/cubic curves
+        arc_svg = "M 10 50 Q 50 0 90 50 T 170 50 A 20 20 0 01210 50 C 220 80 240 80 250 50 S 280 20 290 50 Z"
+        arc_shapes = ae_roadmap_paths.svg_path_to_ae_shapes(arc_svg, target_size=[400, 200])
+        self.assertEqual(len(arc_shapes), 1)
+        self.assertGreaterEqual(len(arc_shapes[0]["vertices"]), 6)
+
+        # 2. Image-to-Mask contour tracer on a real PNG donut (outer square + inner transparent hole)
+        if ae_roadmap_paths.HAS_PILLOW:
+            from PIL import Image, ImageDraw
+            with tempfile.TemporaryDirectory() as td:
+                png_path = Path(td) / "donut.png"
+                img = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(img)
+                draw.rectangle([10, 10, 109, 109], fill=(255, 255, 255, 255))
+                draw.rectangle([40, 40, 79, 79], fill=(0, 0, 0, 0))
+                img.save(png_path)
+
+                traced = ae_roadmap_paths.trace_image_to_ae_shapes(str(png_path), simplify_tolerance=1.5)
+                self.assertEqual(traced["traceModeUsed"], "alpha")
+                self.assertEqual(traced["contourCount"], 2)
+                self.assertFalse(traced["shapes"][0]["isHole"])
+                self.assertTrue(traced["shapes"][1]["isHole"])
+
+                res_mask = ae_roadmap_tools.handle_roadmap_tool(
+                    "ae_trace_to_paths",
+                    {"outputType": "mask", "layer": 1, "imagePath": str(png_path), "targetRect": [0, 0, 600, 600]},
+                    mock_run,
+                )
+                self.assertTrue(res_mask.get("ok"))
+                self.assertIn("MaskMode.SUBTRACT", captured["ae_trace_to_paths"])
+
+        # 3. Shared parser wired into ae_add_custom_shape_path
+        with tempfile.TemporaryDirectory() as td:
+            res_svg_shape = ae_extensions.handle_extra_tool(
+                "ae_add_custom_shape_path",
+                {"svgPath": donut_svg, "fillColor": "#6366F1", "strokeColor": None},
+                mock_run,
+                Path(td),
+            )
+            self.assertTrue(res_svg_shape.get("ok"))
+            self.assertIn("ADBE Vector Filter - Merge", captured["ae_add_custom_shape_path"])
+
+        # 4. Validation errors
+        missing_layer = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_trace_to_paths", {"outputType": "mask", "svgPath": donut_svg}, mock_run
+        )
+        self.assertFalse(missing_layer["ok"])
+        bad_ext = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_trace_to_paths", {"outputType": "shape", "imagePath": r"C:\Windows\System32\calc.exe"}, mock_run
+        )
+        self.assertFalse(bad_ext["ok"])
+
+        # 5. Roadmap #7: On-demand isolated-comp ae_timeline_pixel_art (both modes)
+        res_bars = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_timeline_pixel_art",
+            {"mode": "timeline_bars", "preset": "bad_apple", "cols": 20, "rows": 14},
+            mock_run,
+        )
+        self.assertTrue(res_bars.get("ok"))
+        self.assertIn("uniqueCompName", captured["ae_timeline_pixel_art"])
+        self.assertIn("newComp.layers.addShape()", captured["ae_timeline_pixel_art"])
+        self.assertNotIn("app.project.activeItem", captured["ae_timeline_pixel_art"])
+
+        res_grid = ae_roadmap_tools.handle_roadmap_tool(
+            "ae_timeline_pixel_art",
+            {"mode": "comp_grid", "preset": "heart", "cols": 16, "rows": 12, "maxFrames": 6},
+            mock_run,
+        )
+        self.assertTrue(res_grid.get("ok"))
+        self.assertIn("KeyframeInterpolationType.HOLD", captured["ae_timeline_pixel_art"])
+
+    def test_three_mcp_profiles_and_merged_routing(self):
+        # 1. Verify exact tool counts and massive token savings across all 3 tiers
+        raw_chars = len(json.dumps(server.TOOLS))
+        lite_tools = ae_profiles.get_profile_tools("lightweight")
+        norm_tools = ae_profiles.get_profile_tools("normal")
+        full_tools = ae_profiles.get_profile_tools("full")
+
+        self.assertEqual(len(lite_tools), 10)
+        self.assertEqual(len(norm_tools), 16)
+        self.assertEqual(len(full_tools), 18)
+
+        lite_chars = len(json.dumps(lite_tools, separators=(",", ":")))
+        norm_chars = len(json.dumps(norm_tools, separators=(",", ":")))
+        full_chars = len(json.dumps(full_tools, separators=(",", ":")))
+        self.assertLess(lite_chars, 8000, "Lightweight schema should stay under ~2k tokens")
+        self.assertLess(norm_chars, 21000, "Normal schema should stay under ~5.2k tokens")
+        self.assertLess(full_chars, raw_chars * 0.35, "Full merged schema should save >65% vs 66 raw tools")
+
+        # 2. Verify profile boundaries:
+        # Lightweight blocks plugins, scripts, 3D cameras, complex rigs, and pixel art
+        for bad_call in [
+            ("ae_add_layer", {"layerType": "camera"}),
+            ("ae_scripts", {"action": "list_installed"}),
+            ("ae_rigs", {"action": "pie_chart"}),
+            ("ae_camera_rig", {}),
+            ("ae_3d_scene", {"action": "shape_builder", "shape": "cube"}),
+            ("ae_timeline_pixel_art", {}),
+            ("ae_mask", {"layer": 1, "svgPath": "M0 0 L10 10 Z"}),
+        ]:
+            _, _, err = ae_profiles.resolve_merged_tool_call(bad_call[0], bad_call[1], "lightweight")
+            self.assertIsNotNone(err, f"Lightweight must block {bad_call}")
+            self.assertFalse(err["ok"])
+
+        # Normal allows basic 3D (camera, ae_camera_rig) & 2D orbit, but blocks complex 3D & 3D orbit & pixel art
+        tgt, _, err = ae_profiles.resolve_merged_tool_call("ae_camera_rig", {"focalLengthMm": 50}, "normal")
+        self.assertIsNone(err)
+        self.assertEqual(tgt, "ae_setup_camera_rig")
+
+        tgt, fwd, err = ae_profiles.resolve_merged_tool_call("ae_rigs", {"action": "orbit", "layers": [1, 2]}, "normal")
+        self.assertIsNone(err)
+        self.assertEqual(tgt, "ae_setup_orbit_rig")
+        self.assertEqual(fwd["mode"], "2d")
+
+        _, _, err_3d_orbit = ae_profiles.resolve_merged_tool_call("ae_rigs", {"action": "orbit", "mode": "3d"}, "normal")
+        self.assertIsNotNone(err_3d_orbit)
+
+        _, _, err_3d_scene = ae_profiles.resolve_merged_tool_call("ae_3d_scene", {"action": "shape_builder"}, "normal")
+        self.assertIsNotNone(err_3d_scene)
+
+        _, _, err_pixel = ae_profiles.resolve_merged_tool_call("ae_timeline_pixel_art", {}, "normal")
+        self.assertIsNotNone(err_pixel)
+
+        # Full allows everything including ae_3d_scene, 3D orbit, and ae_timeline_pixel_art
+        for call_name, call_args, expected_legacy in [
+            ("ae_project", {"action": "version_up", "path": "C:/test.aep"}, "ae_version_up_project"),
+            ("ae_comp", {"action": "markers", "subAction": "add_bpm_grid", "bpm": 120}, "ae_manage_markers"),
+            ("ae_add_layer", {"layerType": "custom_path", "svgPath": "M0 0 L10 10 Z"}, "ae_add_custom_shape_path"),
+            ("ae_layer", {"action": "delete", "layer": 1}, "ae_modify_layer"),
+            ("ae_effect", {"action": "toggle", "layer": 1, "effect": 1, "enabled": False}, "ae_manage_effects"),
+            ("ae_text", {"action": "decompose", "layer": 1, "mode": "words"}, "ae_decompose_text"),
+            ("ae_shape", {"action": "trace_to_paths", "svgPath": "M0 0 L10 0 L10 10 Z"}, "ae_trace_to_paths"),
+            ("ae_rigs", {"action": "orbit", "mode": "3d"}, "ae_setup_orbit_rig"),
+            ("ae_3d_scene", {"action": "parallax_scene", "cameraMode": "self"}, "ae_3d_parallax_scene"),
+            ("ae_3d_scene", {"action": "spatial_layout", "layout": "ring"}, "ae_3d_spatial_layout"),
+            ("ae_3d_scene", {"action": "shape_builder", "shape": "cube"}, "ae_3d_shape_builder"),
+            ("ae_timeline_pixel_art", {"preset": "bad_apple"}, "ae_timeline_pixel_art"),
+            ("ae_execute_jsx", {"script": "return 1;"}, "ae_execute_jsx"),
+        ]:
+            tgt, fwd, err = ae_profiles.resolve_merged_tool_call(call_name, call_args, "full")
+            self.assertIsNone(err, f"Full profile unexpectedly blocked {call_name}: {err}")
+            self.assertEqual(tgt, expected_legacy)
+
+        # 3. Verify JSON-RPC switches cleanly by active profile
+        server.set_active_profile("lightweight")
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})["result"]["tools"]), 10)
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 11, "method": "prompts/list"})["result"]["prompts"]), 0)
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 12, "method": "resources/list"})["result"]["resources"]), 2)
+
+        server.set_active_profile("normal")
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})["result"]["tools"]), 16)
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 14, "method": "prompts/list"})["result"]["prompts"]), 5)
+        self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 15, "method": "resources/list"})["result"]["resources"]), 3)
+
+        # 4. Verify hyphenated Ease and Wizz keys ('start-and-end') pass validation (not falsely rejected as traversal)
+        res_ew = server.handle_tool_call(
+            "ae_apply_ease_and_wizz",
+            {"layer": 1, "propertyPath": "Position", "curve": "expo", "direction": "inout", "keys": "start-and-end"},
+            profile="normal",
+        )
+        # Should either succeed (if AE installed & running) or fail on AE/file lookup, NEVER on "Invalid ... parameter"
+        if not res_ew["ok"]:
+            self.assertNotIn("Invalid Ease and Wizz", res_ew["error"])
 
     def test_storyboard_stitcher_and_inline_image(self):
         if not ae_extensions.HAS_PILLOW:

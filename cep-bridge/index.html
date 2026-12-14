@@ -2,206 +2,519 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Antigravity MCP Bridge v2.0</title>
+  <title>Antigravity MCP Bridge v2.1</title>
   <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 12px;
-      background: #1b1b1f;
-      color: #e4e4e7;
-      font-family: "Segoe UI", -apple-system, sans-serif;
-      font-size: 12px;
-      user-select: none;
+    :root {
+      --bg: #1d1d21;
+      --surface: #26262c;
+      --surface-hover: #303038;
+      --surface-deep: #141417;
+      --border: #35353f;
+      --text: #ececf1;
+      --muted: #9a9aa6;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.16);
+      --ok: #4ade80;
+      --ok-bg: rgba(74, 222, 128, 0.14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.15);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.15);
+      --info: #60a5fa;
+      --info-bg: rgba(96, 165, 250, 0.15);
     }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 11.5px;
+      user-select: none;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 11px;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    /* Header */
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 10px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid #2e2e36;
+      gap: 6px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 7px; }
-    .title { font-weight: 600; font-size: 13px; color: #ffffff; }
-    .ver {
+    .brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .logo {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      background: linear-gradient(135deg, #6366f1 0%, #ec4899 100%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
       font-size: 10px;
-      color: #818cf8;
-      background: rgba(99, 102, 241, 0.16);
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ver {
+      font-size: 9.5px;
+      color: #a5b4fc;
+      background: var(--accent-soft);
       border: 1px solid rgba(99, 102, 241, 0.35);
       border-radius: 4px;
       padding: 1px 5px;
       font-weight: 600;
+      flex-shrink: 0;
     }
     .badge {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 3px 8px;
+      gap: 5px;
+      padding: 2.5px 8px;
       border-radius: 999px;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
-      background: #133926;
-      color: #4ade80;
+      background: var(--ok-bg);
+      color: var(--ok);
+      border: 1px solid rgba(74, 222, 128, 0.28);
+      flex-shrink: 0;
     }
-    .badge.offline { background: #3f1d1d; color: #f87171; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .badge.paused {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: rgba(251, 191, 36, 0.32);
+    }
+    .badge.offline {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: rgba(248, 113, 113, 0.3);
+    }
+    .dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 6px currentColor;
+    }
+
+    /* Stats Grid */
     .stats {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-      margin-bottom: 8px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    @media (max-width: 310px) {
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .card {
-      background: #24242a;
-      border: 1px solid #34343c;
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 7px 8px;
+      padding: 6px 7px;
+      min-width: 0;
     }
     .card-label {
-      color: #9ca3af;
-      font-size: 9px;
+      color: var(--muted);
+      font-size: 8.5px;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.06em;
     }
     .card-value {
       font-size: 12px;
       font-weight: 600;
       margin-top: 2px;
-      color: #f4f4f5;
+      color: #f4f4f6;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .toolbar {
+    .card-sub {
+      font-size: 9.5px;
+      color: var(--muted);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Active Comp Banner */
+    .comp-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 6px;
-      gap: 6px;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      flex-shrink: 0;
     }
-    .comp-pill {
-      font-size: 11px;
-      color: #a1a1aa;
+    .comp-info { min-width: 0; flex: 1; }
+    .comp-name {
+      font-weight: 600;
+      color: #fff;
+      font-size: 11.5px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .comp-pill strong { color: #e4e4e7; }
-    .btn-row { display: flex; gap: 5px; flex-shrink: 0; }
-    button {
-      background: #2c2c34;
-      color: #e4e4e7;
-      border: 1px solid #3f3f4a;
-      border-radius: 5px;
-      padding: 3px 8px;
-      font-size: 11px;
-      cursor: pointer;
+    .comp-meta {
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    button:hover { background: #3a3a46; color: #ffffff; }
+
+    /* Quick Action Deck */
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    @media (max-width: 310px) {
+      .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 5px 6px;
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    button:hover { background: var(--surface-hover); border-color: #4b4b58; color: #fff; }
+    button:active { transform: translateY(0.5px); }
+    button.primary {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.45);
+      color: #c7d2fe;
+    }
+    button.primary:hover { background: rgba(99, 102, 241, 0.28); color: #fff; }
+    button.warn {
+      background: var(--warn-bg);
+      border-color: rgba(251, 191, 36, 0.42);
+      color: var(--warn);
+    }
+    button.warn:hover { background: rgba(251, 191, 36, 0.24); }
+
+    /* Log Header & Filters */
+    .log-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .filters { display: flex; gap: 4px; align-items: center; }
+    .pill {
+      padding: 2px 7px;
+      font-size: 10px;
+      border-radius: 999px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.active {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.5);
+      color: #e0e7ff;
+    }
+    .log-tools { display: flex; gap: 4px; }
+    .mini-btn { padding: 2px 6px; font-size: 10px; }
+
+    /* Live Log Stream */
     .log {
-      background: #131316;
-      border: 1px solid #2b2b32;
+      flex: 1 1 auto;
+      min-height: 90px;
+      background: var(--surface-deep);
+      border: 1px solid #2b2b34;
       border-radius: 6px;
-      padding: 6px;
-      height: 120px;
+      padding: 5px 6px;
       overflow-y: auto;
-      font-family: Consolas, monospace;
-      font-size: 11px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 10.5px;
+      user-select: text;
     }
     .log-row {
       display: flex;
       align-items: baseline;
       gap: 6px;
-      padding: 2px 3px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+      padding: 2.5px 3px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.035);
     }
-    .log-time { color: #71717a; flex-shrink: 0; }
+    .log-row:last-child { border-bottom: none; }
+    .log-time { color: #6e6e7c; flex-shrink: 0; font-size: 9.5px; }
     .log-tag {
-      font-size: 9px;
+      font-size: 8.5px;
       font-weight: 700;
       padding: 1px 4px;
       border-radius: 3px;
       flex-shrink: 0;
+      min-width: 28px;
+      text-align: center;
     }
-    .tag-ok { background: #143624; color: #4ade80; }
-    .tag-err { background: #451a1a; color: #f87171; }
-    .tag-info { background: #1e293b; color: #93c5fd; }
-    .log-msg { color: #d4d4d8; word-break: break-word; }
+    .tag-ok { background: var(--ok-bg); color: var(--ok); }
+    .tag-err { background: var(--err-bg); color: var(--err); }
+    .tag-info { background: var(--info-bg); color: var(--info); }
+    .tag-warn { background: var(--warn-bg); color: var(--warn); }
+    .log-msg { color: #d8d8e0; word-break: break-word; flex: 1; }
+    .log-empty {
+      color: var(--muted);
+      text-align: center;
+      padding: 22px 8px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 11px;
+    }
+
+    /* Footer */
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .footer-right { display: flex; align-items: center; gap: 6px; }
+    .link-btn {
+      background: none;
+      border: none;
+      color: #93c5fd;
+      padding: 0;
+      font-size: 9.5px;
+      cursor: pointer;
+    }
+    .link-btn:hover { background: none; text-decoration: underline; color: #bfdbfe; }
   </style>
 </head>
 <body>
   <div class="header">
     <div class="brand">
-      <span class="title">Antigravity AE Bridge</span>
-      <span class="ver">v2.0</span>
+      <span class="logo">AG</span>
+      <span class="title">Antigravity MCP Bridge</span>
+      <span class="ver">v2.1</span>
     </div>
     <span id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">Starting...</span></span>
   </div>
 
   <div class="stats">
     <div class="card">
-      <div class="card-label">Endpoint</div>
-      <div class="card-value" id="endpointText">127.0.0.1:8765</div>
-    </div>
-    <div class="card">
       <div class="card-label">Commands</div>
       <div class="card-value" id="cmdCount">0</div>
+      <div class="card-sub" id="errSub">0 errors</div>
     </div>
     <div class="card">
-      <div class="card-label">Last Latency</div>
+      <div class="card-label">Latency</div>
       <div class="card-value" id="lastLatency">-- ms</div>
+      <div class="card-sub" id="avgLatency">avg -- ms</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Queue</div>
+      <div class="card-value" id="queueDepth">Idle</div>
+      <div class="card-sub" id="modeSub">127.0.0.1:8765</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Uptime</div>
+      <div class="card-value" id="uptimeVal">0m 0s</div>
+      <div class="card-sub" id="authSub">Token Secured</div>
     </div>
   </div>
 
-  <div class="toolbar">
-    <div class="comp-pill">Comp: <strong id="activeCompName">--</strong></div>
-    <div class="btn-row">
-      <button id="refreshBtn" type="button">Ping AE</button>
-      <button id="clearBtn" type="button">Clear</button>
+  <div class="comp-bar">
+    <div class="comp-info">
+      <div class="comp-name" id="activeCompName">No Active Comp</div>
+      <div class="comp-meta" id="activeCompMeta">Click Ping AE to inspect composition</div>
+    </div>
+    <button id="refreshBtn" class="primary mini-btn" type="button">Ping AE</button>
+  </div>
+
+  <div class="actions">
+    <button id="pauseBtn" type="button" title="Pause/resume incoming AI commands">Pause AI</button>
+    <button id="undoBtn" type="button" title="Undo the last After Effects action (Ctrl+Z)">Undo Last</button>
+    <button id="purgeBtn" type="button" title="Purge All Memory & Disk Cache">Purge Cache</button>
+    <button id="rotateBtn" type="button" title="Rotate 256-bit local bridge auth token">Rotate Key</button>
+  </div>
+
+  <div class="log-header">
+    <div class="filters">
+      <button class="pill active" data-filter="ALL" type="button">All</button>
+      <button class="pill" data-filter="OK" type="button">OK</button>
+      <button class="pill" data-filter="ERR" type="button">Errors</button>
+    </div>
+    <div class="log-tools">
+      <button id="copyBtn" class="mini-btn" type="button">Copy</button>
+      <button id="clearBtn" class="mini-btn" type="button">Clear</button>
     </div>
   </div>
 
-  <div class="log" id="logBox"></div>
+  <div class="log" id="logBox">
+    <div class="log-empty">Waiting for MCP commands...</div>
+  </div>
+
+  <div class="footer">
+    <span id="roleFooter">Transport: Initializing...</span>
+    <div class="footer-right">
+      <span id="aeVerFooter">AE --</span>
+    </div>
+  </div>
 
   <script>
     (function () {
+      var VERSION = "2.1.0";
       var PORT = 8765;
       var HOST = "127.0.0.1";
       var MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap
+      var MAX_LOG_FILE_BYTES = 512 * 1024;  // 512 KB rolling bridge.log cap
+      var MAX_UI_EVENTS = 80;
+
+      // Live bridge state (owned by server instance; mirrored by panel client when daemon holds port)
       var startedAt = Date.now();
       var commandCount = 0;
       var errorCount = 0;
+      var lastLatencyMs = null;
+      var totalLatencyMs = 0;
+      var paused = false;
+      var activeCompName = "";
+      var activeCompMeta = "";
+      var aeVersion = "";
+      var events = [];
+      var activeFilter = "ALL";
+      var isDaemonClient = false;
+
+      // FIFO ExtendScript execution queue (prevents concurrent evalScript collisions inside AE)
+      var evalQueue = [];
+      var evalRunning = false;
+
+      // DOM elements
       var statusBadge = document.getElementById("statusBadge");
       var statusText = document.getElementById("statusText");
       var cmdCountEl = document.getElementById("cmdCount");
+      var errSubEl = document.getElementById("errSub");
       var lastLatencyEl = document.getElementById("lastLatency");
+      var avgLatencyEl = document.getElementById("avgLatency");
+      var queueDepthEl = document.getElementById("queueDepth");
+      var modeSubEl = document.getElementById("modeSub");
+      var uptimeValEl = document.getElementById("uptimeVal");
+      var authSubEl = document.getElementById("authSub");
       var activeCompEl = document.getElementById("activeCompName");
+      var activeCompMetaEl = document.getElementById("activeCompMeta");
       var logBox = document.getElementById("logBox");
+      var pauseBtn = document.getElementById("pauseBtn");
+      var roleFooter = document.getElementById("roleFooter");
+      var aeVerFooter = document.getElementById("aeVerFooter");
 
-      function addLog(tag, msg) {
-        var now = new Date().toLocaleTimeString();
-        var row = document.createElement("div");
-        row.className = "log-row";
-        var cls = tag === "OK" ? "tag-ok" : (tag === "ERR" ? "tag-err" : "tag-info");
-        row.innerHTML =
-          '<span class="log-time">' + now + '</span>' +
-          '<span class="log-tag ' + cls + '">' + tag + '</span>' +
-          '<span class="log-msg"></span>';
-        row.querySelector(".log-msg").textContent = msg;
-        logBox.insertBefore(row, logBox.firstChild);
-        while (logBox.childNodes.length > 60) {
-          logBox.removeChild(logBox.lastChild);
+      function fmtUptime(sec) {
+        var s = Math.max(0, Math.floor(sec || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var r = s % 60;
+        if (h > 0) return h + "h " + m + "m";
+        return m + "m " + r + "s";
+      }
+
+      function setStatus(state, text) {
+        statusText.textContent = text;
+        statusBadge.classList.remove("offline", "paused");
+        if (state === "offline") statusBadge.classList.add("offline");
+        else if (state === "paused") statusBadge.classList.add("paused");
+      }
+
+      function pushEvent(tag, msg) {
+        var ev = {
+          time: new Date().toLocaleTimeString([], { hour12: false }),
+          tag: tag,
+          msg: String(msg)
+        };
+        events.unshift(ev);
+        if (events.length > MAX_UI_EVENTS) events.length = MAX_UI_EVENTS;
+        renderLogs();
+      }
+
+      function renderLogs() {
+        logBox.innerHTML = "";
+        var shown = 0;
+        for (var i = 0; i < events.length; i++) {
+          var ev = events[i];
+          if (activeFilter === "OK" && ev.tag !== "OK") continue;
+          if (activeFilter === "ERR" && ev.tag !== "ERR") continue;
+          var row = document.createElement("div");
+          row.className = "log-row";
+          var cls = ev.tag === "OK" ? "tag-ok" : (ev.tag === "ERR" ? "tag-err" : (ev.tag === "WARN" ? "tag-warn" : "tag-info"));
+          var tSpan = document.createElement("span");
+          tSpan.className = "log-time";
+          tSpan.textContent = ev.time;
+          var tagSpan = document.createElement("span");
+          tagSpan.className = "log-tag " + cls;
+          tagSpan.textContent = ev.tag;
+          var mSpan = document.createElement("span");
+          mSpan.className = "log-msg";
+          mSpan.textContent = ev.msg;
+          row.appendChild(tSpan);
+          row.appendChild(tagSpan);
+          row.appendChild(mSpan);
+          logBox.appendChild(row);
+          shown++;
+        }
+        if (shown === 0) {
+          var empty = document.createElement("div");
+          empty.className = "log-empty";
+          empty.textContent = activeFilter === "ALL" ? "Waiting for MCP commands..." : ("No " + activeFilter + " entries yet.");
+          logBox.appendChild(empty);
         }
       }
 
-      function setStatus(online, text) {
-        statusText.textContent = text;
-        if (online) statusBadge.classList.remove("offline");
-        else statusBadge.classList.add("offline");
+      function updateStatsUI(snap) {
+        cmdCountEl.textContent = String(snap.commandsExecuted);
+        errSubEl.textContent = snap.errors + (snap.errors === 1 ? " error" : " errors");
+        lastLatencyEl.textContent = (snap.lastLatencyMs !== null && snap.lastLatencyMs !== undefined) ? (snap.lastLatencyMs + " ms") : "-- ms";
+        avgLatencyEl.textContent = (snap.avgLatencyMs !== null && snap.avgLatencyMs !== undefined) ? ("avg " + snap.avgLatencyMs + " ms") : "avg -- ms";
+        queueDepthEl.textContent = snap.queueDepth > 0 ? (snap.queueDepth + " active") : "Idle";
+        uptimeValEl.textContent = fmtUptime(snap.uptimeSec);
+        if (snap.activeComp) {
+          activeCompEl.textContent = snap.activeComp;
+          activeCompMetaEl.textContent = snap.activeCompMeta || "Active composition";
+        } else {
+          activeCompEl.textContent = "No Active Comp";
+          activeCompMetaEl.textContent = "Open or create a composition in AE";
+        }
+        if (snap.aeVersion) {
+          aeVerFooter.textContent = "AE " + snap.aeVersion;
+        }
+        pauseBtn.textContent = snap.paused ? "Resume AI" : "Pause AI";
+        if (snap.paused) {
+          pauseBtn.classList.add("warn");
+          setStatus("paused", "Paused");
+        } else {
+          pauseBtn.classList.remove("warn");
+          setStatus("online", isDaemonClient ? "Synced (Daemon)" : "Secured");
+        }
       }
 
-      function evalExtendScript(script, callback) {
+      function evalExtendScriptRaw(script, callback) {
         if (window.__adobe_cep__ && typeof window.__adobe_cep__.evalScript === "function") {
           window.__adobe_cep__.evalScript(script, function (res) {
             callback(null, res);
@@ -211,30 +524,84 @@
         }
       }
 
-      function refreshCompInfo() {
-        var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : 'None'; return app.version + '||' + c; })();";
-        evalExtendScript(probe, function (err, res) {
+      function enqueueExtendScript(script, callback) {
+        evalQueue.push({ script: script, callback: callback });
+        pumpEvalQueue();
+      }
+
+      function pumpEvalQueue() {
+        if (evalRunning || evalQueue.length === 0) return;
+        evalRunning = true;
+        var job = evalQueue.shift();
+        evalExtendScriptRaw(job.script, function (err, res) {
+          evalRunning = false;
+          try { job.callback(err, res); } catch (_) {}
+          pumpEvalQueue();
+        });
+      }
+
+      // Pure ES3 probe for AE version + active comp name + dimensions/fps/layers
+      var COMP_PROBE_JSX =
+        "(function(){" +
+        "var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem : null;" +
+        "var cname = c ? c.name : '';" +
+        "var cmeta = c ? (c.width + 'x' + c.height + ' · ' + Math.round(c.frameRate * 100) / 100 + ' fps · ' + c.numLayers + ' layers') : '';" +
+        "return app.version + '||' + cname + '||' + cmeta;" +
+        "})();";
+
+      function refreshCompInfo(logIt) {
+        enqueueExtendScript(COMP_PROBE_JSX, function (err, res) {
           if (!err && res && res.indexOf("||") !== -1) {
             var parts = res.split("||");
-            activeCompEl.textContent = parts[1] || "None";
-            addLog("INFO", "AE " + parts[0] + " ready (Comp: " + parts[1] + ")");
+            aeVersion = parts[0] || aeVersion;
+            activeCompName = parts[1] || "";
+            activeCompMeta = parts[2] || "";
+            if (logIt) {
+              pushEvent("INFO", "AE " + aeVersion + " ready" + (activeCompName ? (" (" + activeCompName + ")") : ""));
+            }
+            if (!isDaemonClient) updateStatsUI(getLocalSnapshot());
           }
         });
       }
 
-      document.getElementById("clearBtn").onclick = function () {
-        logBox.innerHTML = "";
-        addLog("INFO", "Log cleared.");
-      };
-      document.getElementById("refreshBtn").onclick = refreshCompInfo;
+      function getLocalSnapshot() {
+        var avg = commandCount > 0 ? Math.round(totalLatencyMs / commandCount) : null;
+        return {
+          version: VERSION,
+          paused: paused,
+          aeVersion: aeVersion || null,
+          activeComp: activeCompName || null,
+          activeCompMeta: activeCompMeta || null,
+          commandsExecuted: commandCount,
+          errors: errorCount,
+          lastLatencyMs: lastLatencyMs,
+          avgLatencyMs: avg,
+          queueDepth: evalQueue.length + (evalRunning ? 1 : 0),
+          uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+          events: events.slice(0, MAX_UI_EVENTS)
+        };
+      }
+
+      // Filter pills
+      var filterBtns = document.querySelectorAll(".pill[data-filter]");
+      for (var fi = 0; fi < filterBtns.length; fi++) {
+        (function (btn) {
+          btn.onclick = function () {
+            activeFilter = btn.getAttribute("data-filter") || "ALL";
+            for (var k = 0; k < filterBtns.length; k++) filterBtns[k].classList.remove("active");
+            btn.classList.add("active");
+            renderLogs();
+          };
+        })(filterBtns[fi]);
+      }
 
       var nodeReq = (window.cep_node && window.cep_node.require)
         ? window.cep_node.require
         : (typeof require === "function" ? require : null);
 
       if (!nodeReq) {
-        setStatus(false, "Node Disabled");
-        addLog("ERR", "Node.js runtime not available in CEP context.");
+        setStatus("offline", "Node Disabled");
+        pushEvent("ERR", "Node.js runtime not available in CEP context.");
         return;
       }
 
@@ -259,6 +626,13 @@
       function writeBridgeLog(line) {
         try {
           var logFile = path.join(getDataDir(), "bridge.log");
+          if (fs.existsSync(logFile)) {
+            var st = fs.statSync(logFile);
+            if (st.size > MAX_LOG_FILE_BYTES) {
+              var tail = fs.readFileSync(logFile, "utf8").slice(-65536);
+              fs.writeFileSync(logFile, "[rotated]\n" + tail, "utf8");
+            }
+          }
           fs.appendFileSync(logFile, "[" + new Date().toISOString() + "] " + line + "\n", "utf8");
         } catch (_) {}
       }
@@ -285,10 +659,20 @@
         return generated;
       }
 
+      function rotateToken() {
+        var tokPath = getTokenPath();
+        var fresh = crypto.randomBytes(32).toString("hex");
+        fs.writeFileSync(tokPath, fresh, { encoding: "utf8", mode: 0o600 });
+        authToken = fresh;
+        authSubEl.textContent = "Key Rotated";
+        setTimeout(function () { authSubEl.textContent = "Token Secured"; }, 2500);
+        writeBridgeLog("Bridge auth token rotated from panel.");
+        pushEvent("INFO", "Rotated 256-bit bridge token (server picks it up automatically).");
+      }
+
       var authToken = loadOrCreateToken();
 
-      function isAuthorized(req) {
-        // Reload token from disk if rotated by server.py
+      function refreshDiskToken() {
         try {
           var tokPath = getTokenPath();
           if (fs.existsSync(tokPath)) {
@@ -296,7 +680,10 @@
             if (diskTok.length >= 32) authToken = diskTok;
           }
         } catch (_) {}
+      }
 
+      function isAuthorized(req) {
+        refreshDiskToken();
         var provided = req.headers["x-ae-mcp-token"];
         if (!provided || typeof provided !== "string") return false;
         var a = Buffer.from(provided, "utf8");
@@ -314,14 +701,139 @@
         return host === "127.0.0.1:" + PORT || host === "localhost:" + PORT;
       }
 
+      function callDaemonAPI(method, apiPath, bodyObj, cb) {
+        refreshDiskToken();
+        var bodyStr = bodyObj ? JSON.stringify(bodyObj) : null;
+        var headers = { "X-AE-MCP-Token": authToken };
+        if (bodyStr) {
+          headers["Content-Type"] = "application/json";
+          headers["Content-Length"] = Buffer.byteLength(bodyStr, "utf8");
+        }
+        var req = http.request({
+          hostname: HOST,
+          port: PORT,
+          path: apiPath,
+          method: method,
+          headers: headers,
+          timeout: 2500
+        }, function (res) {
+          var chunks = [];
+          res.on("data", function (c) { chunks.push(c); });
+          res.on("end", function () {
+            try {
+              cb(null, JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            } catch (e) {
+              cb(e);
+            }
+          });
+        });
+        req.on("error", function (err) { cb(err); });
+        req.on("timeout", function () { req.destroy(); cb(new Error("timeout")); });
+        if (bodyStr) req.write(bodyStr);
+        req.end();
+      }
+
+      // Quick UI button actions
+      document.getElementById("refreshBtn").onclick = function () {
+        if (isDaemonClient) {
+          callDaemonAPI("GET", "/health", null, function () { pollDaemonTelemetry(); });
+        } else {
+          refreshCompInfo(true);
+        }
+      };
+
+      document.getElementById("clearBtn").onclick = function () {
+        if (isDaemonClient) {
+          callDaemonAPI("POST", "/control", { action: "clear_logs" }, function () { pollDaemonTelemetry(); });
+        } else {
+          events = [];
+          pushEvent("INFO", "Log cleared.");
+        }
+      };
+
+      document.getElementById("copyBtn").onclick = function () {
+        var txt = events.map(function (e) { return "[" + e.time + "] [" + e.tag + "] " + e.msg; }).join("\n");
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = txt;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          pushEvent("INFO", "Copied " + events.length + " log entries to clipboard.");
+        } catch (_) {}
+      };
+
+      pauseBtn.onclick = function () {
+        var nextAction = paused ? "resume" : "pause";
+        if (isDaemonClient) {
+          callDaemonAPI("POST", "/control", { action: nextAction }, function () { pollDaemonTelemetry(); });
+        } else {
+          paused = !paused;
+          pushEvent(paused ? "WARN" : "INFO", paused ? "Bridge PAUSED by user (HTTP 503)." : "Bridge RESUMED.");
+          updateStatsUI(getLocalSnapshot());
+        }
+      };
+
+      document.getElementById("undoBtn").onclick = function () {
+        if (isDaemonClient) {
+          callDaemonAPI("POST", "/control", { action: "undo" }, function () { pollDaemonTelemetry(); });
+        } else {
+          enqueueExtendScript("(function(){ app.executeCommand(16); return 'ok'; })();", function (err) {
+            if (!err) pushEvent("INFO", "Executed After Effects Undo (Ctrl+Z).");
+          });
+        }
+      };
+
+      document.getElementById("purgeBtn").onclick = function () {
+        if (isDaemonClient) {
+          callDaemonAPI("POST", "/control", { action: "purge" }, function () { pollDaemonTelemetry(); });
+        } else {
+          enqueueExtendScript("(function(){ app.purge(PurgeTarget.ALL_CACHES); return 'ok'; })();", function (err) {
+            if (!err) pushEvent("INFO", "Purged All Memory & Disk Cache.");
+          });
+        }
+      };
+
+      document.getElementById("rotateBtn").onclick = function () {
+        try {
+          rotateToken();
+          if (isDaemonClient) {
+            callDaemonAPI("POST", "/control", { action: "log_rotated" }, function () { pollDaemonTelemetry(); });
+          }
+        } catch (e) {
+          pushEvent("ERR", "Token rotation failed: " + e.message);
+        }
+      };
+
+      // Live polling when visible panel attaches to the background daemon
+      function pollDaemonTelemetry() {
+        callDaemonAPI("GET", "/telemetry", null, function (err, data) {
+          if (err || !data || !data.ok) {
+            setStatus("offline", "Daemon Unreachable");
+            return;
+          }
+          paused = Boolean(data.paused);
+          events = Array.isArray(data.events) ? data.events : events;
+          updateStatsUI(data);
+          renderLogs();
+        });
+      }
+
       var server = http.createServer(function (req, res) {
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
 
-        // Block cross-origin browser requests and DNS rebinding
+        // Block cross-origin browser requests, Sec-Fetch cross-site calls, and DNS rebinding
         if (req.headers.origin) {
           res.writeHead(403);
           res.end(JSON.stringify({ ok: false, error: "Cross-origin requests are forbidden." }));
+          return;
+        }
+        var fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+        if (fetchSite && fetchSite !== "none") {
+          res.writeHead(403);
+          res.end(JSON.stringify({ ok: false, error: "Browser cross-site requests are forbidden." }));
           return;
         }
         if (!isValidHost(req)) {
@@ -336,34 +848,93 @@
         }
 
         if (req.method === "GET" && (req.url === "/health" || req.url === "/status" || req.url === "/")) {
-          var probe = "(function(){ var c = (app.project && app.project.activeItem instanceof CompItem) ? app.project.activeItem.name : ''; return app.version + '||' + c; })();";
-          evalExtendScript(probe, function (err, raw) {
-            var aeVersion = null;
-            var activeComp = null;
+          enqueueExtendScript(COMP_PROBE_JSX, function (err, raw) {
             if (!err && raw && raw.indexOf("||") !== -1) {
               var parts = raw.split("||");
-              aeVersion = parts[0] || null;
-              activeComp = parts[1] || null;
-              activeCompEl.textContent = activeComp || "None";
+              aeVersion = parts[0] || aeVersion;
+              activeCompName = parts[1] || "";
+              activeCompMeta = parts[2] || "";
             }
+            var snap = getLocalSnapshot();
+            updateStatsUI(snap);
             res.writeHead(200);
             res.end(JSON.stringify({
               ok: true,
-              version: "2.0.1",
+              version: VERSION,
               bridge: "cep-http",
               auth: "token",
+              paused: paused,
               port: PORT,
-              aeVersion: aeVersion,
-              activeComp: activeComp,
+              aeVersion: aeVersion || null,
+              activeComp: activeCompName || null,
+              activeCompMeta: activeCompMeta || null,
               commandsExecuted: commandCount,
               errors: errorCount,
-              uptimeSec: Math.floor((Date.now() - startedAt) / 1000)
+              queueDepth: snap.queueDepth,
+              uptimeSec: snap.uptimeSec
             }));
           });
           return;
         }
 
+        if (req.method === "GET" && req.url === "/telemetry") {
+          var snapT = getLocalSnapshot();
+          snapT.ok = true;
+          res.writeHead(200);
+          res.end(JSON.stringify(snapT));
+          return;
+        }
+
+        if (req.method === "POST" && req.url === "/control") {
+          var cChunks = [];
+          var cBytes = 0;
+          req.on("data", function (c) {
+            cBytes += c.length;
+            if (cBytes <= 16384) cChunks.push(c);
+          });
+          req.on("end", function () {
+            try {
+              var body = JSON.parse(Buffer.concat(cChunks).toString("utf8") || "{}");
+              var act = String(body.action || "");
+              if (act === "pause") {
+                paused = true;
+                pushEvent("WARN", "Bridge PAUSED by user (HTTP 503).");
+              } else if (act === "resume") {
+                paused = false;
+                pushEvent("INFO", "Bridge RESUMED.");
+              } else if (act === "clear_logs") {
+                events = [];
+                pushEvent("INFO", "Log cleared.");
+              } else if (act === "log_rotated") {
+                pushEvent("INFO", "Rotated 256-bit bridge token.");
+              } else if (act === "undo") {
+                enqueueExtendScript("(function(){ app.executeCommand(16); return 'ok'; })();", function (err) {
+                  if (!err) pushEvent("INFO", "Executed After Effects Undo (Ctrl+Z).");
+                });
+              } else if (act === "purge") {
+                enqueueExtendScript("(function(){ app.purge(PurgeTarget.ALL_CACHES); return 'ok'; })();", function (err) {
+                  if (!err) pushEvent("INFO", "Purged All Memory & Disk Cache.");
+                });
+              }
+              updateStatsUI(getLocalSnapshot());
+              res.writeHead(200);
+              res.end(JSON.stringify({ ok: true, paused: paused }));
+            } catch (e) {
+              res.writeHead(400);
+              res.end(JSON.stringify({ ok: false, error: e.message }));
+            }
+          });
+          return;
+        }
+
         if (req.method === "POST" && req.url === "/eval") {
+          if (paused) {
+            pushEvent("WARN", "Blocked incoming command while bridge is PAUSED.");
+            res.writeHead(503);
+            res.end(JSON.stringify({ ok: false, paused: true, error: "Bridge is paused by user." }));
+            return;
+          }
+
           var chunks = [];
           var totalBytes = 0;
           var aborted = false;
@@ -402,23 +973,26 @@
             }
 
             commandCount += 1;
-            cmdCountEl.textContent = String(commandCount);
             var label = payload.label || "ExtendScript";
+            updateStatsUI(getLocalSnapshot());
 
-            evalExtendScript(script, function (err, rawResult) {
+            enqueueExtendScript(script, function (err, rawResult) {
               var ms = Date.now() - tStart;
-              lastLatencyEl.textContent = ms + " ms";
+              lastLatencyMs = ms;
+              totalLatencyMs += ms;
 
               if (err) {
                 errorCount += 1;
-                addLog("ERR", label + " (" + ms + "ms): " + err.message);
+                pushEvent("ERR", label + " (" + ms + "ms): " + err.message);
+                updateStatsUI(getLocalSnapshot());
                 res.writeHead(500);
                 res.end(JSON.stringify({ ok: false, error: err.message }));
                 return;
               }
               if (rawResult === "EvalScript error.") {
                 errorCount += 1;
-                addLog("ERR", label + " (" + ms + "ms): EvalScript error");
+                pushEvent("ERR", label + " (" + ms + "ms): EvalScript error");
+                updateStatsUI(getLocalSnapshot());
                 res.writeHead(200);
                 res.end(JSON.stringify({
                   ok: false,
@@ -430,14 +1004,16 @@
                 var parsed = JSON.parse(rawResult);
                 if (parsed && parsed.ok === false) {
                   errorCount += 1;
-                  addLog("ERR", label + " (" + ms + "ms): " + (parsed.error || "failed"));
+                  pushEvent("ERR", label + " (" + ms + "ms): " + (parsed.error || "failed"));
                 } else {
-                  addLog("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
+                  pushEvent("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
                 }
+                updateStatsUI(getLocalSnapshot());
                 res.writeHead(200);
                 res.end(rawResult);
               } catch (_) {
-                addLog("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
+                pushEvent("OK", "#" + commandCount + " " + label + " (" + ms + "ms)");
+                updateStatsUI(getLocalSnapshot());
                 res.writeHead(200);
                 res.end(JSON.stringify({ ok: true, result: rawResult }));
               }
@@ -452,22 +1028,31 @@
 
       server.on("error", function (err) {
         if (err && err.code === "EADDRINUSE") {
-          setStatus(true, "Active (Daemon)");
-          addLog("INFO", "Port " + PORT + " is already served by the background daemon inside After Effects.");
-          writeBridgeLog("Panel attached; port " + PORT + " already served by background daemon.");
-          refreshCompInfo();
+          // Daemon already owns port 8765 — attach as a live telemetry & control dashboard!
+          isDaemonClient = true;
+          roleFooter.textContent = "Role: Live Dashboard -> Daemon :" + PORT;
+          modeSubEl.textContent = "Daemon :" + PORT;
+          setStatus("online", "Synced (Daemon)");
+          writeBridgeLog("Visible panel attached in live telemetry mode to daemon on port " + PORT);
+          pollDaemonTelemetry();
+          setInterval(pollDaemonTelemetry, 1500);
         } else {
-          setStatus(false, "Error");
-          addLog("ERR", "Server error: " + (err ? err.message : "unknown"));
+          setStatus("offline", "Error");
+          pushEvent("ERR", "Server error: " + (err ? err.message : "unknown"));
           writeBridgeLog("Server error: " + (err ? err.message : "unknown"));
         }
       });
 
       server.listen(PORT, HOST, function () {
-        setStatus(true, "Secured");
-        addLog("INFO", "Bridge v2.0.1 listening on http://" + HOST + ":" + PORT + " (token auth enabled)");
-        writeBridgeLog("Bridge v2.0.1 listening on http://" + HOST + ":" + PORT);
-        refreshCompInfo();
+        isDaemonClient = false;
+        roleFooter.textContent = "Role: Primary Bridge Server :" + PORT;
+        setStatus("online", "Secured");
+        pushEvent("INFO", "Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT + " (FIFO queue + token auth)");
+        writeBridgeLog("Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT);
+        refreshCompInfo(true);
+        setInterval(function () {
+          uptimeValEl.textContent = fmtUptime((Date.now() - startedAt) / 1000);
+        }, 1000);
       });
     })();
   </script>
