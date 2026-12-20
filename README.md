@@ -124,6 +124,12 @@ Install https://github.com/urayyy24/after-effects-mcp on my Windows PC using the
 - `ae_3d_scene` — `parallax_scene` (scale-compensated Z-depth parallax — asks user first for `cameraMode: "self"|"ai"`), `spatial_layout` (`ring`/`helix`/`tunnel`/`sphere`, multi-layer or single-layer duplicate), `shape_builder` (pure Classic-3D `cube`/`box`/`pyramid`/`triangular_prism`/`cylinder`/`room`/`corridor` without C4D renderer or unsolicited glow).
 - `ae_timeline_pixel_art` — On-demand "Bad Apple!!" Timeline pixel art (`timeline_bars` or `comp_grid`), strictly on request and always created inside a brand-new isolated composition.
 
+### Optional Add-ons (Download / Install Only What You Need)
+- **[Anime Mask Tracking Add-on](addons/anime-mask/README.md)** (`addons/anime-mask/`) — optional subject-targeted, every-frame mask tracking & propagation tuned for **anime cel animation** (ink-line edge snapping, sharp corners, "on 2s" held-frame reuse, fast sakuga jump tracking, and hard scene-cut stops).
+  - Install: `python addons/anime-mask/install_addon.py` *(or `python install.py --with-anime-mask`)*
+  - Disable without deleting: set env `AE_MCP_DISABLE_ADDONS=anime-mask` *(auto-shrinks `ae_mask` schema to save tokens)*
+  - Uninstall: delete `addons/anime-mask/`
+
 ---
 
 ## Running Tests

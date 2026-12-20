@@ -76,6 +76,17 @@ def main() -> None:
     print("  3. Full        (~5.7k tokens, 18 tools): all 66 capabilities merged -> server_full.py (or server.py)\n")
     print(json.dumps(snippet, indent=2))
     print("\nOr point args at server_lightweight.py / server_normal.py / server_full.py (or add '--profile', 'normal').")
+    anime_installer = REPO_DIR / "addons" / "anime-mask" / "install_addon.py"
+    if "--with-anime-mask" in sys.argv[1:]:
+        if anime_installer.is_file():
+            print("\n--- Installing Optional Anime Mask Tracking Add-on ---")
+            import subprocess
+            subprocess.run([sys.executable, str(anime_installer)], check=False)
+        else:
+            print("\n[warn] addons/anime-mask/install_addon.py not found; download the add-on into addons/anime-mask/.")
+    elif anime_installer.is_file():
+        print("\nOptional Add-on available: Anime Mask Tracking (anime cel mode + held-frame & cut detection)")
+        print("  Install with: python addons/anime-mask/install_addon.py  (or python install.py --with-anime-mask)")
     print("\nNext steps:")
     print("1. Open After Effects -> Edit > Preferences > Scripting & Expressions.")
     print("2. Enable 'Allow Scripts to Write Files and Access Network'.")

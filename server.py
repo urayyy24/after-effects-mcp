@@ -44,12 +44,33 @@ from ae_extensions import (
 )
 from ae_roadmap_tools import ROADMAP_TOOLS, handle_roadmap_tool
 from ae_profiles import (
+    ANIME_MASK_ADDON_FILE,
     VALID_PROFILES,
     get_profile_tools,
+    is_anime_mask_addon_available,
     is_legacy_tool_allowed,
     normalize_profile,
     resolve_merged_tool_call,
 )
+import importlib.util as _importlib_util
+
+_ANIME_ADDON_MOD = None
+
+
+def _load_anime_mask_addon():
+    """Dynamically load optional addons/anime-mask/ae_roto_mask.py without requiring OpenCV in core."""
+    global _ANIME_ADDON_MOD
+    if not is_anime_mask_addon_available():
+        return None
+    if _ANIME_ADDON_MOD is not None:
+        return _ANIME_ADDON_MOD
+    spec = _importlib_util.spec_from_file_location("ae_addon_anime_mask", str(ANIME_MASK_ADDON_FILE))
+    if spec is None or spec.loader is None:
+        return None
+    mod = _importlib_util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _ANIME_ADDON_MOD = mod
+    return mod
 
 ACTIVE_PROFILE: str = normalize_profile(os.environ.get("AE_MCP_PROFILE", "full"))
 
@@ -1490,6 +1511,7 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         cep = check_cep_bridge(timeout=0.6) if running else None
         status_info: Dict[str, Any] = {
             "profile": ACTIVE_PROFILE,
+            "installedAddons": {"anime-mask": is_anime_mask_addon_available()},
             "installed": AFTERFX_EXE.exists(),
             "afterfxExe": str(AFTERFX_EXE),
             "aerenderExe": str(AERENDER_EXE),
@@ -2005,6 +2027,19 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         return run_extendscript(jsx, undo_name="Modify Layer", label="ae_modify_layer")
 
     if name == "ae_set_layer_mask":
+        m_action = str(args.get("action") or "").strip().lower()
+        if m_action and m_action != "set":
+            addon = _load_anime_mask_addon()
+            if addon is None:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Mask action '{m_action}' requires the optional Anime Mask Tracking Add-on. "
+                        "Install it via `python addons/anime-mask/install_addon.py` (or extract the add-on into addons/anime-mask/)."
+                    ),
+                }
+            return addon.handle_roto_mask_action(args, run_extendscript)
+
         resolved_shapes = None
         if args.get("svgPath") or args.get("svgFilePath") or args.get("imagePath"):
             try:

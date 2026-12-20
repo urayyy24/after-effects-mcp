@@ -11,9 +11,25 @@ Every merged tool routes directly to the battle-tested internal handlers in
 server.py / ae_extensions.py / ae_roadmap_tools.py with zero duplicated JSX.
 """
 
+import os
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 VALID_PROFILES = ("lightweight", "normal", "full")
+REPO_DIR = Path(__file__).resolve().parent
+ANIME_MASK_ADDON_FILE = REPO_DIR / "addons" / "anime-mask" / "ae_roto_mask.py"
+
+
+def _disabled_addons() -> Set[str]:
+    raw = os.environ.get("AE_MCP_DISABLE_ADDONS", "")
+    return {tok.strip().lower() for tok in raw.split(",") if tok.strip()}
+
+
+def is_anime_mask_addon_available() -> bool:
+    """Return True when the optional addons/anime-mask add-on is present and not disabled."""
+    if "anime-mask" in _disabled_addons():
+        return False
+    return ANIME_MASK_ADDON_FILE.is_file()
 
 # Legacy individual tool allowlists per profile (for backward-compatible direct calls)
 LIGHTWEIGHT_LEGACY_TOOLS: Set[str] = {
@@ -328,7 +344,8 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
         ["action", "layer"],
     ))
 
-    # 8. ae_mask
+    # 8. ae_mask (auto-expands ONLY when optional addons/anime-mask add-on is installed)
+    has_anime_addon = (not is_lite) and is_anime_mask_addon_available()
     mask_props: Dict[str, Any] = {
         "compName": {"type": "string"},
         "layer": {"description": "Target layer."},
@@ -352,12 +369,32 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
             "simplifyTolerance": {"type": "number"},
             "smoothness": {"type": "number"},
         })
-    tools.append(_tool(
-        "ae_mask",
-        "Create/edit layer mask (rectangle, ellipse, custom" + ("" if is_lite else ", SVG path, or traced image silhouette") + ").",
-        mask_props,
-        ["layer"],
-    ))
+    if has_anime_addon:
+        mask_props.update({
+            "action": {"type": "string", "enum": ["set", "list", "delete", "clear", "keyframe", "track_subject", "propagate"]},
+            "keyframes": {"type": "array"},
+            "fgPoints": {"type": "array", "description": "[[x,y],...] keep"},
+            "bgPoints": {"type": "array", "description": "[[x,y],...] erase"},
+            "seedTime": {"type": "number"},
+            "startTime": {"type": "number"},
+            "endTime": {"type": "number"},
+            "propagate": {"type": "string", "enum": ["forward", "backward", "both"]},
+            "outputMode": {"type": "string", "enum": ["ae_mask", "luma_matte", "both"]},
+            "keyframeMode": {"type": "string", "enum": ["hold", "smooth_aligned"]},
+            "resampleVertices": {"type": "integer"},
+            "temporalSmooth": {"type": "number"},
+            "engine": {"type": "string", "enum": ["auto", "grabcut_flow", "onnx"]},
+            "style": {"type": "string", "enum": ["anime", "general"]},
+            "modelPath": {"type": "string"},
+            "maxFrames": {"type": "integer"},
+            "previewOnly": {"type": "boolean"},
+        })
+    mask_desc = "Masks: rect/ellipse/custom"
+    if not is_lite:
+        mask_desc += ", SVG/image trace"
+    if has_anime_addon:
+        mask_desc += ", list/delete/clear/keyframe, track_subject/propagate every frame"
+    tools.append(_tool("ae_mask", mask_desc + ".", mask_props, ["layer"]))
 
     # 9. ae_preview_render
     pr_actions = ["capture_frame", "render"] + ([] if is_lite else ["storyboard", "render_queue"])
@@ -824,8 +861,18 @@ def resolve_merged_tool_call(
         return None, a, {"ok": False, "error": f"Unknown ae_effect action '{act}'."}
 
     if name == "ae_mask":
-        if p == "lightweight" and any(a.get(k) for k in ("svgPath", "svgFilePath", "imagePath")):
-            return None, a, {"ok": False, "error": "SVG/image mask tracing requires 'normal' or 'full' profile."}
+        m_act = str(a.get("action") or "set").lower()
+        if p == "lightweight":
+            if m_act != "set" or any(a.get(k) for k in ("svgPath", "svgFilePath", "imagePath", "fgPoints", "bgPoints")):
+                return None, a, {"ok": False, "error": "Advanced masking, tracing, and subject tracking require 'normal' or 'full' profile."}
+        elif m_act != "set" and not is_anime_mask_addon_available():
+            return None, a, {
+                "ok": False,
+                "error": (
+                    f"Mask action '{m_act}' requires the optional Anime Mask Tracking Add-on. "
+                    "Install it via `python addons/anime-mask/install_addon.py` (or download from Releases into addons/anime-mask/)."
+                ),
+            }
         return "ae_set_layer_mask", a, None
 
     if name == "ae_preview_render":

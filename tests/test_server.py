@@ -127,6 +127,9 @@ class TestAfterEffectsMCP(unittest.TestCase):
             REPO_DIR / "ae_roadmap_3d.py",
             REPO_DIR / "ae_roadmap_fx.py",
             REPO_DIR / "ae_roadmap_paths.py",
+            REPO_DIR / "addons" / "anime-mask" / "ae_roto_mask.py",
+            REPO_DIR / "addons" / "anime-mask" / "install_addon.py",
+            REPO_DIR / "addons" / "anime-mask" / "README.md",
             REPO_DIR / "install.py",
             REPO_DIR / "README.md",
             REPO_DIR / "INSTALL.md",
@@ -616,6 +619,168 @@ class TestAfterEffectsMCP(unittest.TestCase):
         # Should either succeed (if AE installed & running) or fail on AE/file lookup, NEVER on "Invalid ... parameter"
         if not res_ew["ok"]:
             self.assertNotIn("Invalid Ease and Wizz", res_ew["error"])
+
+    def test_roto_mask_subject_tracking_and_guards(self):
+        import os
+
+        # 0. Verify add-on is auto-discovered and can be cleanly disabled via AE_MCP_DISABLE_ADDONS
+        self.assertTrue(ae_profiles.is_anime_mask_addon_available())
+        old_env = os.environ.get("AE_MCP_DISABLE_ADDONS")
+        try:
+            os.environ["AE_MCP_DISABLE_ADDONS"] = "anime-mask"
+            self.assertFalse(ae_profiles.is_anime_mask_addon_available())
+            norm_no_addon = ae_profiles.get_profile_tools("normal")
+            mask_tool_off = [t for t in norm_no_addon if t["name"] == "ae_mask"][0]
+            self.assertNotIn("fgPoints", mask_tool_off["inputSchema"]["properties"])
+            self.assertNotIn("style", mask_tool_off["inputSchema"]["properties"])
+            _, _, err_disabled = ae_profiles.resolve_merged_tool_call(
+                "ae_mask", {"layer": 1, "action": "track_subject"}, "normal"
+            )
+            self.assertIsNotNone(err_disabled)
+            self.assertIn("add-on", err_disabled["error"].lower())
+        finally:
+            if old_env is None:
+                os.environ.pop("AE_MCP_DISABLE_ADDONS", None)
+            else:
+                os.environ["AE_MCP_DISABLE_ADDONS"] = old_env
+
+        norm_with_addon = ae_profiles.get_profile_tools("normal")
+        mask_tool_on = [t for t in norm_with_addon if t["name"] == "ae_mask"][0]
+        self.assertIn("style", mask_tool_on["inputSchema"]["properties"])
+        self.assertGreater(len(json.dumps(mask_tool_on)), len(json.dumps(mask_tool_off)))
+
+        ae_roto_mask = server._load_anime_mask_addon()
+        self.assertIsNotNone(ae_roto_mask)
+
+        # 1. Lightweight profile must block advanced tracking/propagate actions
+        _, _, err_lite = ae_profiles.resolve_merged_tool_call(
+            "ae_mask", {"layer": 1, "action": "track_subject"}, "lightweight"
+        )
+        self.assertIsNotNone(err_lite)
+        self.assertFalse(err_lite["ok"])
+
+        # 2. Extension validation guard on sourcePath
+        bad_src = ae_roto_mask.handle_roto_mask_action(
+            {"layer": 1, "action": "track_subject", "sourcePath": r"C:\Windows\System32\calc.exe"},
+            lambda jsx, **kw: {"ok": True, "result": {}},
+        )
+        self.assertFalse(bad_src["ok"])
+        self.assertIn("extension", bad_src["error"].lower())
+
+        # 3. Mask management actions (list / keyframe / delete / clear)
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        for act in ("list", "delete", "clear", "keyframe"):
+            res = ae_roto_mask.handle_roto_mask_action(
+                {"layer": 1, "action": act, "maskName": "M1", "keyframes": [{"time": 0, "vertices": [[0, 0], [10, 0], [10, 10]], "interpolation": "hold"}]},
+                mock_run,
+            )
+            self.assertTrue(res["ok"], f"mask action {act} failed: {res}")
+        self.assertIn("ADBE Mask Shape", captured["ae_mask_keyframe"])
+
+        # 4. Real tracking end-to-end with mock AE runner (still image -> preview & full apply)
+        if ae_roto_mask.HAS_CV2:
+            import cv2, numpy as np
+            with tempfile.TemporaryDirectory() as td:
+                img_path = Path(td) / "subject.png"
+                canvas = np.full((180, 240, 3), 35, dtype=np.uint8)
+                cv2.ellipse(canvas, (120, 90), (40, 50), 0, 0, 360, (60, 80, 230), -1)
+                cv2.imwrite(str(img_path), canvas)
+
+                res_track = ae_roto_mask.handle_roto_mask_action(
+                    {
+                        "layer": 1,
+                        "action": "track_subject",
+                        "sourcePath": str(img_path),
+                        "rect": [60, 25, 120, 130],
+                        "fgPoints": [[120, 90]],
+                        "bgPoints": [[10, 10]],
+                        "outputMode": "ae_mask",
+                        "keyframeMode": "smooth_aligned",
+                        "resampleVertices": 24,
+                        "returnInlinePreview": False,
+                    },
+                    mock_run,
+                )
+                self.assertTrue(res_track["ok"], f"track_subject failed: {res_track}")
+                self.assertEqual(res_track["result"]["frameCount"], 1)
+                self.assertIn("Roto Subject Mask", captured["ae_mask_track_subject"])
+                self.assertIn("setTrackMatte", captured["ae_mask_track_subject"])
+                self.assertIn("dimensionsSeparated", captured["ae_mask_track_subject"])
+                # Clean temp preview file
+                prev_p = res_track["result"].get("previewPath")
+                if prev_p:
+                    Path(prev_p).unlink(missing_ok=True)
+
+                # 5. Anime style: held-frame ("on 2s") reuse + hard scene cut stop + ink snap
+                vid_path = Path(td) / "anime_test.mp4"
+                vw = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (240, 180))
+                for _ in range(4):  # 4 identical frames (on 2s/4s)
+                    fr = np.full((180, 240, 3), (220, 210, 190), dtype=np.uint8)
+                    cv2.rectangle(fr, (80, 45), (160, 145), (55, 70, 220), -1)
+                    cv2.rectangle(fr, (80, 45), (160, 145), (15, 15, 20), 2)
+                    vw.write(fr)
+                for _ in range(2):  # hard scene cut
+                    vw.write(np.full((180, 240, 3), (15, 15, 85), dtype=np.uint8))
+                vw.release()
+
+                res_anime = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(vid_path),
+                    rect=[65, 30, 110, 130],
+                    fg_points=[[120, 95]],
+                    bg_points=[[15, 15]],
+                    propagate="forward",
+                    style="anime",
+                    output_mode="ae_mask",
+                    keyframe_mode="hold",
+                )
+                self.assertEqual(res_anime["style"], "anime")
+                self.assertEqual(res_anime["uniqueLiveFrames"], 2)
+                self.assertEqual(res_anime["heldFramesReused"], 4)
+                self.assertEqual(res_anime["duplicateFramesCut"], 4)
+                self.assertEqual(res_anime["cutDetectedAtFrames"], [4])
+                self.assertEqual(res_anime["maskFrames"][4]["shapes"], [])
+                self.assertEqual(res_anime["maskFrames"][5]["shapes"], [])
+                Path(res_anime["previewPath"]).unlink(missing_ok=True)
+
+                # 6. Dead-frame compaction: cut duplicate holds + 1-frame white flash, bridge cleanly, restore exact duration
+                vid_dead = Path(td) / "anime_dead.mp4"
+                vw2 = cv2.VideoWriter(str(vid_dead), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (240, 180))
+                dead_seq = [80, 80, 80, None, 100, 100, 100]  # 2 unique drawings on 3s + 1 white flash dead frame
+                for x in dead_seq:
+                    if x is None:
+                        vw2.write(np.full((180, 240, 3), 252, dtype=np.uint8))
+                    else:
+                        fr = np.full((180, 240, 3), (220, 210, 190), dtype=np.uint8)
+                        cv2.rectangle(fr, (x - 25, 45), (x + 25, 145), (55, 70, 220), -1)
+                        cv2.rectangle(fr, (x - 25, 45), (x + 25, 145), (15, 15, 20), 2)
+                        vw2.write(fr)
+                vw2.release()
+
+                res_dead = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(vid_dead),
+                    rect=[40, 30, 80, 130],
+                    fg_points=[[80, 95]],
+                    bg_points=[[15, 15]],
+                    propagate="forward",
+                    style="anime",
+                    remove_dead_frames=True,
+                    output_mode="ae_mask",
+                    keyframe_mode="hold",
+                )
+                self.assertEqual(res_dead["originalFrameCount"], 7)
+                self.assertEqual(res_dead["uniqueLiveFrames"], 2)
+                self.assertEqual(res_dead["duplicateFramesCut"], 4)
+                self.assertEqual(res_dead["blankFramesCut"], 1)
+                self.assertEqual(len(res_dead["maskFrames"]), 7)
+                self.assertEqual(res_dead["maskFrames"][3]["deadReason"], "blank")
+                self.assertEqual(res_dead["maskFrames"][3]["shapes"], [])
+                self.assertGreaterEqual(len(res_dead["maskFrames"][4]["shapes"]), 1)  # bridged cleanly over flash!
+                Path(res_dead["previewPath"]).unlink(missing_ok=True)
 
     def test_storyboard_stitcher_and_inline_image(self):
         if not ae_extensions.HAS_PILLOW:
