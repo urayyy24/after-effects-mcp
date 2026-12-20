@@ -16,24 +16,6 @@ Choose the tier that fits your workflow and context budget (all 3 share the same
 
 ---
 
-## Architecture & Security
-
-1. **Authenticated Local CEP HTTP Bridge v2.1 (`127.0.0.1:8765`)**:
-   - Bundled in [`cep-bridge/`](cep-bridge/) and installed to `%APPDATA%\Adobe\CEP\extensions\com.antigravity.ae-mcp`.
-   - Starts automatically in the background when After Effects opens, with a live synced control deck under **Window > Extensions > Antigravity MCP Bridge** (live command telemetry, latency, queue depth, Pause/Resume AI, Undo Last, Purge Cache, Rotate Key, and log filters).
-   - **Hardened against browser CSRF, DNS rebinding & concurrency races**:
-     - Binds strictly to loopback (`127.0.0.1`) with FIFO ExtendScript queueing and 512 KB rolling log rotation.
-     - Rejects any request containing an `Origin` or cross-site `Sec-Fetch-Site` header (`403 Forbidden`) and omits CORS headers.
-     - Validates the `Host` header strictly (`127.0.0.1:8765` or `localhost:8765`).
-     - Requires a per-user 256-bit random token (`X-AE-MCP-Token`) stored with user-only ACLs in `%LOCALAPPDATA%\AntigravityAEMCP\bridge_token.txt` and verified with constant-time comparison (`crypto.timingSafeEqual`).
-     - Caps request payloads at 2 MB (`413 Payload Too Large`).
-2. **Non-Minimizing CLI Fallback Transport (`AfterFX.com -r`)**:
-   - Automatically used if the CEP HTTP bridge is not yet active, with hidden `STARTUPINFO` so After Effects never minimizes.
-3. **Headless Renderer (`aerender.exe`)**:
-   - Supports background rendering via `ae_preview_render` (`action: "render"`, `useAerender: true`).
-
----
-
 ## Quick Setup (Windows)
 
 See **[INSTALL.md](INSTALL.md)** for the full step-by-step **Manual Install** and **AI Agent 1-Prompt Install** guides.

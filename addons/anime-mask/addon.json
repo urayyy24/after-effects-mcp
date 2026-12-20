@@ -1,8 +1,8 @@
 {
   "id": "anime-mask",
   "name": "Anime Mask Tracking Add-on",
-  "version": "1.0.0",
-  "description": "Optional subject-targeted, every-frame mask tracking & propagation add-on tuned for anime cel animation (ink-line snapping, held-frame 'on 2s' reuse, sakuga jump catching, and hard scene-cut stops).",
+  "version": "1.1.0",
+  "description": "Optional subject-targeted, every-frame mask tracking & propagation add-on tuned for anime cel animation (3-phase dead-frame compaction, ink-line snapping, held-frame 'on 2s/3s' reuse, flash bridging, sakuga jump catching, and hard scene-cut stops).",
   "entrypoint": "ae_roto_mask.py",
   "handler": "handle_roto_mask_action",
   "requires": ["opencv-python", "numpy", "pillow"],
