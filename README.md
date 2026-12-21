@@ -7,7 +7,6 @@ A zero-dependency Python **Model Context Protocol (MCP)** server with a fast, ha
 - **Multi-step `ae_batch` fusion**: Pass `steps: [{tool, args}, ...]` to `ae_execute_jsx` (or `ae_batch`) to fuse up to 60 steps into **1 AE round trip** and **1 Undo Group**.
 - **Lighter After Effects rendering**: Native C++ `setValuesAtTimes()` keyframe/marker batching, baked static 3D `lookAt()` orientations, GPU Fast Box Blur (`ADBE Box Blur2`), draft-resolution previews, **`ae_animate(action="bake_expressions")`**, and **`ae_comp(action="optimize_render")`**.
 - **Redesigned MCP Bridge v2.2 panel**: Clean, harness-neutral UI (**Window → Extensions → MCP Bridge**) with a searchable grouped **Tools** browser, click-to-copy example prompts, zero-lag active comp auto-detection, and a **Logs** tab.
-- **5.4× faster Anime Mask Tracking Add-on**: Dead-frame compaction, OpenCV `DISOpticalFlow`, seed/tracking ROI cropping, work-resolution parallel contours, streaming GPU `h264_nvenc` matte export, and `--gpu` DirectML ONNX support.
 
 ### 3 Token-Optimized Versions (Single Unified Codebase)
 Choose the tier that fits your workflow and context budget (all 3 share the same CEP Bridge and receive every bug fix automatically):
@@ -112,12 +111,6 @@ Install https://github.com/urayyy24/after-effects-mcp on my Windows PC using the
 ### Complex Classic-3D & On-Demand Extras (Full Only)
 - `ae_3d_scene` — `parallax_scene` (scale-compensated Z-depth parallax — asks user first for `cameraMode: "self"|"ai"`), `spatial_layout` (`ring`/`helix`/`tunnel`/`sphere`, multi-layer or single-layer duplicate), `shape_builder` (pure Classic-3D `cube`/`box`/`pyramid`/`triangular_prism`/`cylinder`/`room`/`corridor` without C4D renderer or unsolicited glow).
 - `ae_timeline_pixel_art` — On-demand "Bad Apple!!" Timeline pixel art (`timeline_bars` or `comp_grid`), strictly on request and always created inside a brand-new isolated composition.
-
-### Optional Add-ons (Download / Install Only What You Need)
-- **[Anime Mask Tracking Add-on](addons/anime-mask/README.md)** (`addons/anime-mask/`) — optional subject-targeted, every-frame mask tracking & propagation tuned for **anime cel animation** (3-phase dead-frame compaction, OpenCV `DISOpticalFlow`, ink-line edge snapping, work-res parallel contours, streaming GPU `h264_nvenc` matte export, and optional DirectML/CUDA GPU ONNX support).
-  - Install: `python addons/anime-mask/install_addon.py` *(add `--gpu` for DirectML/CUDA ONNX, or `python install.py --with-anime-mask`)*
-  - Disable without deleting: set env `AE_MCP_DISABLE_ADDONS=anime-mask` *(auto-shrinks `ae_mask` schema to save tokens)*
-  - Uninstall: delete `addons/anime-mask/`
 
 ---
 

@@ -128,9 +128,6 @@ class TestAfterEffectsMCP(unittest.TestCase):
             REPO_DIR / "ae_roadmap_3d.py",
             REPO_DIR / "ae_roadmap_fx.py",
             REPO_DIR / "ae_roadmap_paths.py",
-            REPO_DIR / "addons" / "anime-mask" / "ae_roto_mask.py",
-            REPO_DIR / "addons" / "anime-mask" / "install_addon.py",
-            REPO_DIR / "addons" / "anime-mask" / "README.md",
             REPO_DIR / "install.py",
             REPO_DIR / "README.md",
             REPO_DIR / "INSTALL.md",
@@ -624,6 +621,8 @@ class TestAfterEffectsMCP(unittest.TestCase):
     def test_roto_mask_subject_tracking_and_guards(self):
         import os
 
+        if not ae_profiles.is_anime_mask_addon_available():
+            self.skipTest("Optional anime-mask add-on is not installed.")
         # 0. Verify add-on is auto-discovered and can be cleanly disabled via AE_MCP_DISABLE_ADDONS
         self.assertTrue(ae_profiles.is_anime_mask_addon_available())
         old_env = os.environ.get("AE_MCP_DISABLE_ADDONS")
@@ -1004,8 +1003,7 @@ class TestAfterEffectsMCP(unittest.TestCase):
 
         # 6. Anime mask Wave 2: DISOpticalFlow, seed ROI, work-res contours scaled to orig coords, parallel both-dir tracking
         ae_roto_mask = server._load_anime_mask_addon()
-        self.assertIsNotNone(ae_roto_mask)
-        if ae_roto_mask.HAS_CV2:
+        if ae_roto_mask is not None and ae_roto_mask.HAS_CV2:
             import cv2, numpy as np
             # Work-res contour coordinate scaling check (4x upscale -> exact source coords)
             tiny_alpha = np.zeros((100, 100), dtype=np.float32)
