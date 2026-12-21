@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Antigravity MCP Bridge v2.2</title>
+  <title>MCP Bridge v2.2</title>
   <style>
     :root {
       --bg: #1d1d21;
@@ -471,8 +471,8 @@
 <body>
   <div class="header">
     <div class="brand">
-      <span class="logo">AG</span>
-      <span class="title">Antigravity MCP Bridge</span>
+      <span class="logo">AE</span>
+      <span class="title">MCP Bridge</span>
       <span class="ver">v2.2</span>
     </div>
     <span id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">Starting...</span></span>
@@ -1142,8 +1142,41 @@
         req.end();
       }
 
-      // Quick UI button actions
+      // Quick UI button actions & zero-lag event-driven comp auto-detection
+      var extId = "";
+      try {
+        if (window.__adobe_cep__ && typeof window.__adobe_cep__.getExtensionId === "function") {
+          extId = String(window.__adobe_cep__.getExtensionId() || "");
+        }
+      } catch (_) {}
+      var isHiddenDaemon = (extId.indexOf(".daemon") !== -1);
+      var lastAutoProbeAt = 0;
+      var lastPostEvalProbeAt = 0;
+
+      function triggerAutoCompRefresh(minGapMs) {
+        if (isHiddenDaemon || document.hidden) return;
+        if (!isDaemonClient && (evalRunning || evalQueue.length > 0)) return;
+        var now = Date.now();
+        var gap = (minGapMs !== undefined) ? minGapMs : 3000;
+        if ((now - lastAutoProbeAt) < gap) return;
+        lastAutoProbeAt = now;
+        if (isDaemonClient) {
+          callDaemonAPI("GET", "/health", null, function () { pollDaemonTelemetry(); });
+        } else {
+          refreshCompInfo(false);
+        }
+      }
+
+      if (!isHiddenDaemon) {
+        window.addEventListener("focus", function () { triggerAutoCompRefresh(2500); });
+        document.addEventListener("mouseenter", function () { triggerAutoCompRefresh(3000); });
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) triggerAutoCompRefresh(2500);
+        });
+      }
+
       document.getElementById("refreshBtn").onclick = function () {
+        lastAutoProbeAt = Date.now();
         if (isDaemonClient) {
           callDaemonAPI("GET", "/health", null, function () { pollDaemonTelemetry(); });
         } else {
@@ -1415,6 +1448,12 @@
                 res.writeHead(200);
                 res.end(JSON.stringify({ ok: true, result: rawResult }));
               }
+              // Piggyback silent active-comp refresh after AI command completes (0ms added to HTTP response)
+              var nowPost = Date.now();
+              if (evalQueue.length === 0 && (nowPost - lastPostEvalProbeAt) >= 1500) {
+                lastPostEvalProbeAt = nowPost;
+                refreshCompInfo(false);
+              }
             });
           });
           return;
@@ -1431,6 +1470,7 @@
           setStatus("online", "Synced (Daemon)");
           writeBridgeLog("Visible panel attached in live telemetry mode to daemon on port " + PORT);
           pollDaemonTelemetry();
+          setTimeout(function () { triggerAutoCompRefresh(0); }, 500);
           setInterval(pollDaemonTelemetry, 1500);
         } else {
           setStatus("offline", "Error");
@@ -1446,7 +1486,11 @@
         setStatus("online", "Secured");
         pushEvent("INFO", "Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT + " (FIFO queue + token auth)");
         writeBridgeLog("Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT);
-        refreshCompInfo(true);
+        // Do not call evalScript during AE's splash screen before Scripting.aex finishes loading;
+        // visible panel auto-detects active comp on open/focus/hover, and after AI commands.
+        if (!isHiddenDaemon) {
+          setTimeout(function () { triggerAutoCompRefresh(0); }, 600);
+        }
         setInterval(function () {
           uptimeFooterEl.textContent = "Uptime " + fmtUptime((Date.now() - startedAt) / 1000) + " \u00B7 Token Secured";
         }, 1000);

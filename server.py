@@ -3438,7 +3438,7 @@ def handle_jsonrpc_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 },
                 "serverInfo": {
                     "name": f"after-effects-2023-{ACTIVE_PROFILE}" if ACTIVE_PROFILE != "full" else "after-effects-2023",
-                    "version": "2.1.0",
+                    "version": "2.2.0",
                 },
             },
         }

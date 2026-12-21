@@ -52,7 +52,7 @@ class TestAfterEffectsMCP(unittest.TestCase):
             "method": "initialize",
             "params": {"protocolVersion": "2024-11-05"},
         })
-        self.assertEqual(init["result"]["serverInfo"]["version"], "2.1.0")
+        self.assertEqual(init["result"]["serverInfo"]["version"], "2.2.0")
         self.assertIn("resources", init["result"]["capabilities"])
         self.assertIn("prompts", init["result"]["capabilities"])
 

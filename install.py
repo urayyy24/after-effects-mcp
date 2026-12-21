@@ -47,7 +47,7 @@ def enable_cep_debug_mode() -> None:
 
 
 def main() -> None:
-    print("=== Adobe After Effects MCP Server v2.1 Installer ===")
+    print("=== Adobe After Effects MCP Server v2.2 Installer ===")
     ae_dir = server.discover_ae_support_dir()
     print(f"Detected After Effects Support Files: {ae_dir}")
     if not (ae_dir / "AfterFX.exe").exists():
