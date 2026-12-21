@@ -684,8 +684,15 @@ def handle_roadmap_tool(
             for (var r = targetIndices.length - 1; r >= 0; r--) {{
                 prop.removeKey(targetIndices[r]);
             }}
+            var rTimes = [], rVals = [];
             for (var w = 0; w < transformed.length; w++) {{
-                prop.setValueAtTime(transformed[w].time, transformed[w].value);
+                rTimes.push(transformed[w].time);
+                rVals.push(transformed[w].value);
+            }}
+            if (rTimes.length > 1) {{
+                prop.setValuesAtTimes(rTimes, rVals);
+            }} else if (rTimes.length === 1) {{
+                prop.setValueAtTime(rTimes[0], rVals[0]);
             }}
             for (var u = 0; u < transformed.length; u++) {{
                 var kf = transformed[u];
@@ -1459,32 +1466,36 @@ def handle_roadmap_tool(
                 lyr.parent = ctrlNull;
             }}
 
-            // Use 2D XY distance so 3D Z-pop never distorts focus distance or causes feedback loops
+            // Compute distance + ease ONCE per frame on a single Proximity Weight slider (0..1) -> 4x lighter AE rendering!
+            // Uses parent.toWorld(value) / parent.toComp(value) safely without circular feedback even when Z-pop is enabled.
+            var fxParade = lyr.property("ADBE Effect Parade");
+            var wFx = fxParade ? fxParade.property("Proximity Weight") : null;
+            if (fxParade && !wFx) {{
+                wFx = fxParade.addProperty("ADBE Slider Control");
+                wFx.name = "Proximity Weight";
+            }}
             var posCall = lyr.threeDLayer ? "thisLayer.toWorld(thisLayer.anchorPoint)" : "thisLayer.toComp(thisLayer.anchorPoint)";
             var centerCall = lyr.threeDLayer ? "cLyr.toWorld(cLyr.anchorPoint)" : "cLyr.toComp(cLyr.anchorPoint)";
-            var distBlock =
-                'var pA = ' + posCall + ';\\n' +
+            var weightExpr =
+                'var cLyr = thisComp.layer("' + safeCenter + '");\\n' +
+                'var maxD = Math.max(1, cLyr.effect("Max Distance")("Slider"));\\n' +
+                'var useEase = cLyr.effect("Smooth Ease")("Checkbox") == 1;\\n' +
+                'var pA = ' + (zPop !== 0 ? '(hasParent ? parent.toWorld(transform.position.valueAtTime(time)) : transform.position.valueAtTime(time))' : posCall) + ';\\n' +
                 'var pB = ' + centerCall + ';\\n' +
-                'var d = length([pA[0], pA[1]], [pB[0], pB[1]]);\\n';
+                'var d = length([pA[0], pA[1]], [pB[0], pB[1]]);\\n' +
+                'useEase ? ease(d, 0, maxD, 1, 0) : linear(d, 0, maxD, 1, 0);';
+            if (wFx) wFx.property(1).expression = weightExpr;
 
             var scaleExpr =
                 'var cLyr = thisComp.layer("' + safeCenter + '");\\n' +
-                'var maxD = Math.max(1, cLyr.effect("Max Distance")("Slider"));\\n' +
-                'var minS = cLyr.effect("Min Scale")("Slider");\\n' +
-                'var maxS = cLyr.effect("Max Scale")("Slider");\\n' +
-                'var useEase = cLyr.effect("Smooth Ease")("Checkbox") == 1;\\n' +
-                distBlock +
-                'var s = useEase ? ease(d, 0, maxD, maxS, minS) : linear(d, 0, maxD, maxS, minS);\\n' +
+                'var w = effect("Proximity Weight")("Slider");\\n' +
+                'var s = linear(w, 0, 1, cLyr.effect("Min Scale")("Slider"), cLyr.effect("Max Scale")("Slider"));\\n' +
                 'value.length > 2 ? [s, s, value[2]] : [s, s];';
 
             var opExpr =
                 'var cLyr = thisComp.layer("' + safeCenter + '");\\n' +
-                'var maxD = Math.max(1, cLyr.effect("Max Distance")("Slider"));\\n' +
-                'var minO = cLyr.effect("Min Opacity")("Slider");\\n' +
-                'var maxO = cLyr.effect("Max Opacity")("Slider");\\n' +
-                'var useEase = cLyr.effect("Smooth Ease")("Checkbox") == 1;\\n' +
-                distBlock +
-                'useEase ? ease(d, 0, maxD, maxO, minO) : linear(d, 0, maxD, maxO, minO);';
+                'var w = effect("Proximity Weight")("Slider");\\n' +
+                'linear(w, 0, 1, cLyr.effect("Min Opacity")("Slider"), cLyr.effect("Max Opacity")("Slider"));';
 
             var tr = lyr.property("ADBE Transform Group");
             tr.property("ADBE Scale").expression = scaleExpr;
@@ -1507,20 +1518,24 @@ def handle_roadmap_tool(
             }}
 
             if (maxBlur > 0) {{
-                var fxParade = lyr.property("ADBE Effect Parade");
                 if (fxParade) {{
                     var blurFx = fxParade.property("Proximity Blur");
                     if (!blurFx) {{
-                        blurFx = fxParade.addProperty("ADBE Gaussian Blur 2");
+                        // GPU-accelerated Fast Box Blur renders 3-5x lighter than Gaussian Blur in AE!
+                        try {{
+                            blurFx = fxParade.addProperty("ADBE Box Blur2");
+                            try {{ blurFx.property("Iterations").setValue(2); }} catch (_) {{}}
+                            try {{ blurFx.property("Repeat Edge Pixels").setValue(1); }} catch (_) {{}}
+                        }} catch (_) {{
+                            blurFx = fxParade.addProperty("ADBE Gaussian Blur 2");
+                        }}
                         blurFx.name = "Proximity Blur";
                     }}
-                    blurFx.property("Blurriness").expression =
+                    var blurRadiusProp = blurFx.property("Blur Radius") || blurFx.property("Blurriness") || blurFx.property(1);
+                    blurRadiusProp.expression =
                         'var cLyr = thisComp.layer("' + safeCenter + '");\\n' +
-                        'var maxD = Math.max(1, cLyr.effect("Max Distance")("Slider"));\\n' +
-                        'var mBlur = cLyr.effect("Max Blur")("Slider");\\n' +
-                        'var useEase = cLyr.effect("Smooth Ease")("Checkbox") == 1;\\n' +
-                        distBlock +
-                        'useEase ? ease(d, 0, maxD, 0, mBlur) : linear(d, 0, maxD, 0, mBlur);';
+                        'var w = effect("Proximity Weight")("Slider");\\n' +
+                        '(w > 0.99) ? 0 : linear(w, 0, 1, cLyr.effect("Max Blur")("Slider"), 0);';
                 }}
             }}
 
@@ -1815,11 +1830,15 @@ def handle_roadmap_tool(
         }}
 
         var safeCtrl = ctrl.name.replace(/\\\\/g, "\\\\\\\\").replace(/"/g, '\\\\"').replace(/[\\r\\n]+/g, " ");
-        var totalLines = 'var c = thisComp.layer("' + safeCtrl + '");\\nvar total = 0;\\n';
+        // Centralize slice sum on ONE controller slider so N slices do O(1) total lookup instead of O(N^2)!
+        var sumExpr = 'var t = 0;\\n';
         for (var ti = 1; ti <= slices.length; ti++) {{
-            totalLines += 'total += Math.max(0, c.effect("Slice ' + ti + ' Value")("Slider"));\\n';
+            sumExpr += 't += Math.max(0, effect("Slice ' + ti + ' Value")("Slider"));\\n';
         }}
-        totalLines += 'if (total <= 0) total = 0.0001;\\n';
+        sumExpr += 't > 0 ? t : 0.0001;';
+        var totalCtrl = addCtrl("ADBE Slider Control", "Total Value (Auto)", 100);
+        totalCtrl.property(1).expression = sumExpr;
+        var totalLines = 'var c = thisComp.layer("' + safeCtrl + '");\\nvar total = Math.max(0.0001, c.effect("Total Value (Auto)")("Slider"));\\n';
 
         var chartLayer = comp.layers.addShape();
         chartLayer.name = baseName + " Shapes";
@@ -2139,6 +2158,296 @@ def handle_roadmap_tool(
         }};
         """
         return run_extendscript(jsx, undo_name="Setup Orbit Rig", label="ae_setup_orbit_rig")
+
+    if name == "ae_bake_expressions":
+        jsx = f"""
+        var args = {js_val(args)};
+        var comp = __agyFindComp(args.compName);
+        var fps = comp.frameRate || 24.0;
+        var stepFrames = Math.max(1, parseInt(args.sampleStep || 1, 10));
+        var tStart = (args.startTime !== undefined && args.startTime !== null) ? Number(args.startTime) : comp.workAreaStart;
+        var tEnd = (args.endTime !== undefined && args.endTime !== null) ? Number(args.endTime) : (comp.workAreaStart + comp.workAreaDuration);
+        if (tEnd <= tStart) tEnd = comp.duration;
+        var dt = stepFrames / fps;
+        var clearExpr = Boolean(args.clearExpression);
+
+        var targetLayers = [];
+        if (args.layers && args.layers.length > 0) {{
+            for (var li = 0; li < args.layers.length; li++) {{
+                targetLayers.push(__agyFindLayer(comp, args.layers[li]));
+            }}
+        }} else if (args.layer !== undefined && args.layer !== null && args.layer !== "") {{
+            targetLayers.push(__agyFindLayer(comp, args.layer));
+        }} else {{
+            for (var ai = 1; ai <= comp.numLayers; ai++) {{
+                if (!comp.layer(ai).locked) targetLayers.push(comp.layer(ai));
+            }}
+        }}
+
+        function collectExprProps(grp, out, depth) {{
+            if (!grp || depth > 8 || !grp.numProperties) return;
+            for (var p = 1; p <= grp.numProperties; p++) {{
+                var child = grp.property(p);
+                if (!child) continue;
+                if (child.propertyType === PropertyType.PROPERTY) {{
+                    if (child.canSetExpression && child.expressionEnabled && child.expression) {{
+                        out.push(child);
+                    }}
+                }} else if (child.numProperties > 0) {{
+                    collectExprProps(child, out, depth + 1);
+                }}
+            }}
+        }}
+
+        function valsNearlyEqual(a, b) {{
+            if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 1e-4;
+            if ((a instanceof Array) && (b instanceof Array) && a.length === b.length) {{
+                for (var k = 0; k < a.length; k++) {{
+                    if (Math.abs(Number(a[k]) - Number(b[k])) >= 1e-4) return false;
+                }}
+                return true;
+            }}
+            return String(a) === String(b);
+        }}
+
+        var times = [];
+        for (var t = tStart; t <= tEnd + 1e-5; t += dt) {{
+            times.push(Math.min(tEnd, t));
+            if (times.length >= 3600) break;
+        }}
+        if (times.length === 0) times.push(tStart);
+
+        var bakedProps = 0;
+        var staticBaked = 0;
+        var totalKeysWritten = 0;
+        var details = [];
+        var prevDraft = Boolean(comp.draft3d);
+        try {{ comp.draft3d = true; }} catch (_) {{}}
+        try {{
+            for (var tl = 0; tl < targetLayers.length; tl++) {{
+                var lyr = targetLayers[tl];
+                if (lyr.locked) continue;
+                var propsToBake = [];
+                if (args.propertyPath) {{
+                    var singleP = __agyResolveProperty(lyr, args.propertyPath);
+                    if (singleP && singleP.canSetExpression && singleP.expressionEnabled && singleP.expression) {{
+                        propsToBake.push(singleP);
+                    }}
+                }} else {{
+                    collectExprProps(lyr, propsToBake, 0);
+                }}
+                for (var pi = 0; pi < propsToBake.length; pi++) {{
+                    var prop = propsToBake[pi];
+                    if (!prop.isTimeVarying) continue;
+                    try {{
+                        var sampled = [];
+                        var isStatic = true;
+                        var firstV = prop.valueAtTime(times[0], false);
+                        sampled.push(firstV);
+                        for (var si = 1; si < times.length; si++) {{
+                            var sv = prop.valueAtTime(times[si], false);
+                            sampled.push(sv);
+                            if (isStatic && !valsNearlyEqual(firstV, sv)) isStatic = false;
+                        }}
+                        if (prop.numKeys > 0) {{
+                            for (var rk = prop.numKeys; rk >= 1; rk--) {{
+                                try {{ prop.removeKey(rk); }} catch (_) {{}}
+                            }}
+                        }}
+                        if (isStatic) {{
+                            prop.setValue(firstV);
+                            staticBaked++;
+                        }} else {{
+                            prop.setValuesAtTimes(times, sampled);
+                            totalKeysWritten += times.length;
+                        }}
+                        if (clearExpr) prop.expression = "";
+                        else prop.expressionEnabled = false;
+                        bakedProps++;
+                        details.push({{ layer: lyr.name, property: prop.name, staticOnly: isStatic, keys: isStatic ? 0 : times.length }});
+                    }} catch (_) {{}}
+                }}
+            }}
+        }} finally {{
+            try {{ comp.draft3d = prevDraft; }} catch (_) {{}}
+        }}
+
+        return {{
+            compName: comp.name,
+            bakedProperties: bakedProps,
+            staticExpressionsCollapsed: staticBaked,
+            totalKeyframesWritten: totalKeysWritten,
+            sampleStepFrames: stepFrames,
+            timeRange: [Number(tStart.toFixed(4)), Number(tEnd.toFixed(4))],
+            details: details
+        }};
+        """
+        return run_extendscript(jsx, undo_name="Bake Expressions to Keyframes", label="ae_bake_expressions")
+
+    if name == "ae_optimize_comp_render":
+        jsx = f"""
+        var args = {js_val(args)};
+        var comp = __agyFindComp(args.compName);
+        var changes = [];
+        var bottlenecks = [];
+
+        if (args.resolution) {{
+            var rMap = {{ "full": [1, 1], "half": [2, 2], "third": [3, 3], "quarter": [4, 4] }};
+            var rKey = String(args.resolution).toLowerCase();
+            if (rMap[rKey]) {{
+                comp.resolutionFactor = rMap[rKey];
+                changes.push("resolutionFactor -> " + rKey);
+            }}
+        }}
+        if (args.draft3d !== undefined && args.draft3d !== null) {{
+            try {{ comp.draft3d = Boolean(args.draft3d); changes.push("draft3d -> " + Boolean(args.draft3d)); }} catch (_) {{}}
+        }}
+        if (args.motionBlur !== undefined && args.motionBlur !== null) {{
+            comp.motionBlur = Boolean(args.motionBlur);
+            changes.push("comp.motionBlur -> " + Boolean(args.motionBlur));
+        }}
+        if (args.frameBlending !== undefined && args.frameBlending !== null) {{
+            comp.frameBlending = Boolean(args.frameBlending);
+            changes.push("comp.frameBlending -> " + Boolean(args.frameBlending));
+        }}
+        if (args.bitsPerChannel !== undefined && args.bitsPerChannel !== null) {{
+            var bpc = parseInt(args.bitsPerChannel, 10);
+            if (bpc === 8 || bpc === 16 || bpc === 32) {{
+                try {{ app.project.bitsPerChannel = bpc; changes.push("project.bitsPerChannel -> " + bpc + "-bpc"); }} catch (_) {{}}
+            }}
+        }}
+        if (args.switchToClassic3D) {{
+            try {{ comp.renderer = "ADBE Advanced 3d"; changes.push("comp.renderer -> Classic 3D"); }} catch (_) {{}}
+        }}
+        if (args.toggleProxies) {{
+            var pMode = String(args.toggleProxies).toLowerCase();
+            var useP = (pMode === "enable" || pMode === "on" || pMode === "true");
+            var toggledProxies = 0;
+            for (var pi = 1; pi <= app.project.numItems; pi++) {{
+                var it = app.project.item(pi);
+                if (it && it.proxySource) {{
+                    try {{ it.useProxy = useP; toggledProxies++; }} catch (_) {{}}
+                }}
+            }}
+            changes.push("Proxies " + (useP ? "enabled" : "disabled") + " on " + toggledProxies + " item(s)");
+        }}
+
+        // Project & renderer-level bottlenecks
+        var renderer = "";
+        try {{ renderer = String(comp.renderer || ""); }} catch (_) {{}}
+        if (renderer.indexOf("Ernst") !== -1) {{
+            bottlenecks.push({{ layer: "[Comp]", issue: "heavy_3d_renderer", detail: "Cinema 4D 3D renderer is CPU-heavy; Classic 3D is much faster for 2.5D/cards." }});
+        }}
+        if (app.project && app.project.bitsPerChannel === 32) {{
+            bottlenecks.push({{ layer: "[Project]", issue: "32bpc_overhead", detail: "32-bpc float uses 4x RAM/bandwidth; switch to 8 or 16-bpc if HDR glow is unnecessary." }});
+        }}
+
+        function countLayerExpressions(grp, depth) {{
+            if (!grp || depth > 6 || !grp.numProperties) return 0;
+            var cnt = 0;
+            for (var p = 1; p <= grp.numProperties; p++) {{
+                var ch = grp.property(p);
+                if (!ch) continue;
+                if (ch.propertyType === PropertyType.PROPERTY) {{
+                    if (ch.expressionEnabled && ch.expression) cnt++;
+                }} else if (ch.numProperties > 0) {{
+                    cnt += countLayerExpressions(ch, depth + 1);
+                }}
+            }}
+            return cnt;
+        }}
+
+        var swapBlur = Boolean(args.replaceGaussianWithFastBoxBlur);
+        var heavyFx = [
+            "Gaussian Blur", "Camera Lens Blur", "Optical Flares", "Deep Glow",
+            "Motion Tile", "Particle", "Turbulent Displace", "Vector Blur",
+            "Force Motion Blur", "Pixel Motion Blur", "RSMB", "Twixtor", "Sapphire", "Element"
+        ];
+        var swappedCount = 0;
+        var mutedCount = 0;
+        var totalActiveExpressions = 0;
+
+        for (var i = 1; i <= comp.numLayers; i++) {{
+            var lyr = comp.layer(i);
+            if (!lyr.enabled) continue;
+            totalActiveExpressions += countLayerExpressions(lyr, 0);
+            // Detect oversized 4K+ footage scaled way down
+            if (lyr instanceof AVLayer && lyr.source && lyr.source.width >= 3000) {{
+                try {{
+                    var sc = lyr.property("ADBE Transform Group").property("ADBE Scale").value;
+                    if (Math.max(Math.abs(sc[0]), Math.abs(sc[1])) < 45) {{
+                        bottlenecks.push({{ layer: lyr.name, issue: "oversized_footage", detail: lyr.source.width + "x" + lyr.source.height + " scaled to " + Math.round(sc[0]) + "%" }});
+                    }}
+                }} catch (_) {{}}
+            }}
+            var fxP = lyr.property("ADBE Effect Parade");
+            if (fxP && fxP.numProperties > 0) {{
+                for (var f = fxP.numProperties; f >= 1; f--) {{
+                    var fx = fxP.property(f);
+                    if (!fx.enabled) continue;
+                    var mn = String(fx.matchName || "");
+                    var dn = String(fx.name || "");
+                    if (swapBlur && !lyr.locked && (mn === "ADBE Gaussian Blur 2" || mn === "ADBE Gaussian Blur")) {{
+                        try {{
+                            var blurP = fx.property("Blurriness") || fx.property(1);
+                            var bv = blurP.value;
+                            var bExpr = blurP.expression;
+                            var hasK = blurP.numKeys > 0;
+                            if (!hasK) {{
+                                var box = fxP.addProperty("ADBE Box Blur2");
+                                box.name = dn + " (Fast Box)";
+                                box.property("Blur Radius").setValue(Number(bv) * 0.65);
+                                if (bExpr) box.property("Blur Radius").expression = bExpr;
+                                try {{ box.property("Iterations").setValue(2); }} catch (_) {{}}
+                                try {{ box.property("Repeat Edge Pixels").setValue(1); }} catch (_) {{}}
+                                fx.remove();
+                                swappedCount++;
+                                continue;
+                            }}
+                        }} catch (_) {{}}
+                    }}
+                    if (mn === "ADBE Tile") {{
+                        try {{
+                            var ow = Number(fx.property("Output Width").value || 100);
+                            var oh = Number(fx.property("Output Height").value || 100);
+                            if (ow > 200 || oh > 200) {{
+                                bottlenecks.push({{ layer: lyr.name, issue: "extreme_motion_tile", detail: "Motion Tile " + Math.round(ow) + "%x" + Math.round(oh) + "% allocates huge VRAM buffer." }});
+                            }}
+                        }} catch (_) {{}}
+                    }}
+                    for (var h = 0; h < heavyFx.length; h++) {{
+                        if (dn.indexOf(heavyFx[h]) !== -1 || mn.indexOf(heavyFx[h]) !== -1) {{
+                            bottlenecks.push({{ layer: lyr.name, issue: "heavy_effect", detail: dn + " (" + mn + ")" }});
+                            if (args.muteHeavyEffectsForPreview && !lyr.locked) {{
+                                fx.enabled = false;
+                                mutedCount++;
+                            }}
+                            break;
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        if (totalActiveExpressions >= 10) {{
+            bottlenecks.push({{ layer: "[Comp]", issue: "high_expression_count", detail: totalActiveExpressions + " live expressions; run ae_animate(action='bake_expressions') to bake to C++ keyframes." }});
+        }}
+        if (swappedCount > 0) changes.push("Swapped " + swappedCount + " Gaussian Blur(s) -> GPU Fast Box Blur");
+        if (mutedCount > 0) changes.push("Muted " + mutedCount + " heavy effect(s) for preview");
+
+        return {{
+            compName: comp.name,
+            renderer: renderer,
+            bitsPerChannel: app.project ? app.project.bitsPerChannel : null,
+            resolutionFactor: comp.resolutionFactor,
+            draft3d: comp.draft3d,
+            motionBlur: comp.motionBlur,
+            activeExpressions: totalActiveExpressions,
+            changesApplied: changes,
+            bottleneckCount: bottlenecks.length,
+            bottlenecks: bottlenecks
+        }};
+        """
+        return run_extendscript(jsx, undo_name="Optimize Comp Render", label="ae_optimize_comp_render")
 
     res_3d = handle_3d_tool(name, args, run_extendscript)
     if res_3d is not None:

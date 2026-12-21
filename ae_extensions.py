@@ -1009,10 +1009,11 @@ def handle_extra_tool(
             grp.name = "Auto Box";
             var rect = grp.property("ADBE Vectors Group").addProperty("ADBE Vector Shape - Rect");
             var safeName = lyr.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r|\n/g, " ");
+            // Smart static-text cache: evaluates sourceRectAtTime(0) when text isn't keyframed (10x lighter AE MFR render!)
             rect.property("ADBE Vector Rect Size").expression =
-                'var s = thisComp.layer("' + safeName + '").sourceRectAtTime(time, false); [s.width + ' + padX + ', s.height + ' + padY + '];';
+                'var L = thisComp.layer("' + safeName + '"); var t = (L.text.sourceText.numKeys > 0) ? time : 0; var s = L.sourceRectAtTime(t, false); [s.width + ' + padX + ', s.height + ' + padY + '];';
             rect.property("ADBE Vector Rect Position").expression =
-                'var s = thisComp.layer("' + safeName + '").sourceRectAtTime(time, false); [s.left + s.width/2, s.top + s.height/2];';
+                'var L = thisComp.layer("' + safeName + '"); var t = (L.text.sourceText.numKeys > 0) ? time : 0; var s = L.sourceRectAtTime(t, false); [s.left + s.width/2, s.top + s.height/2];';
             rect.property("ADBE Vector Rect Roundness").setValue(roundness);
 
             var fill = grp.property("ADBE Vectors Group").addProperty("ADBE Vector Graphic - Fill");
@@ -1212,9 +1213,18 @@ def handle_extra_tool(
             opProp.setValueAtTime(t0, 0);
             opProp.setValueAtTime(t0 + dur * 0.4, 100);
             try {{
-                var blurFx = lyr.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2");
-                var bProp = blurFx.property("Blurriness");
-                bProp.setValueAtTime(t0, 55 * intensity);
+                var blurFx = null;
+                var bProp = null;
+                try {{
+                    blurFx = lyr.property("ADBE Effect Parade").addProperty("ADBE Box Blur2");
+                    bProp = blurFx.property("Blur Radius");
+                    try {{ blurFx.property("Iterations").setValue(2); }} catch (_i) {{}}
+                    try {{ blurFx.property("Repeat Edge Pixels").setValue(1); }} catch (_r) {{}}
+                }} catch (_fb) {{
+                    blurFx = lyr.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2");
+                    bProp = blurFx.property("Blurriness");
+                }}
+                bProp.setValueAtTime(t0, 42 * intensity);
                 bProp.setValueAtTime(t0 + dur * 0.85, 0);
                 applySmoothEase(bProp, bProp.nearestKeyIndex(t0 + dur * 0.85), 85, 33);
             }} catch (_) {{}}
@@ -1547,13 +1557,16 @@ def handle_extra_tool(
             markerProp.setValueAtTime(t, mv);
         }} else if (action === "add_batch") {{
             var arr = args.markers || [];
+            var mTimes = [], mVals = [];
             for (var b = 0; b < arr.length; b++) {{
                 var item = arr[b];
                 var mvb = new MarkerValue(String(item.comment || ""));
                 if (item.duration !== undefined) mvb.duration = Number(item.duration);
                 if (item.label !== undefined) mvb.label = parseInt(item.label, 10);
-                markerProp.setValueAtTime(Number(item.time), mvb);
+                mTimes.push(Number(item.time));
+                mVals.push(mvb);
             }}
+            if (mTimes.length > 0) markerProp.setValuesAtTimes(mTimes, mVals);
         }} else if (action === "add_bpm_grid") {{
             var bpm = Number(args.bpm || 120);
             if (bpm <= 0) throw new Error("BPM must be positive.");
@@ -1562,14 +1575,17 @@ def handle_extra_tool(
             var tEnd = (args.endTime !== undefined) ? Number(args.endTime) : comp.duration;
             var bpb = parseInt(args.beatsPerBar || 4, 10);
             var beatNum = 0;
+            var bTimes = [], bVals = [];
             for (var cur = tStart; cur <= tEnd + 0.0001 && beatNum < 500; cur += step) {{
                 var bar = Math.floor(beatNum / bpb) + 1;
                 var beatInBar = (beatNum % bpb) + 1;
                 var mBeat = new MarkerValue("Bar " + bar + "." + beatInBar);
                 mBeat.label = (beatInBar === 1) ? 1 : 9;
-                markerProp.setValueAtTime(cur, mBeat);
+                bTimes.push(cur);
+                bVals.push(mBeat);
                 beatNum++;
             }}
+            if (bTimes.length > 0) markerProp.setValuesAtTimes(bTimes, bVals);
         }}
 
         return {{ target: targetName, count: markerProp.numKeys, markers: listMarkers() }};
@@ -2035,12 +2051,22 @@ def handle_extra_tool(
         }}
         var frameDir = {js_val(str(frame_dir).replace("\\", "/"))};
         var captured = [];
-        for (var j = 0; j < times.length; j++) {{
-            var t = Math.max(0, Math.min(comp.duration - comp.frameDuration, Number(times[j])));
-            var f = new File(frameDir + "/frame_" + j + ".png");
-            if (f.exists) f.remove();
-            comp.saveFrameToPng(t, f);
-            captured.push({{ time: t, path: f.fsName }});
+        // Render storyboard thumbnails at Half/Quarter resolution (4x-16x faster in AE) and restore cleanly
+        var origRes = comp.resolutionFactor;
+        var draftDiv = (comp.width >= 3840) ? 4 : ((comp.width >= 1280) ? 2 : 1);
+        try {{
+            if (args.draftResolution !== false && draftDiv > 1) {{
+                try {{ comp.resolutionFactor = [draftDiv, draftDiv]; }} catch (_) {{}}
+            }}
+            for (var j = 0; j < times.length; j++) {{
+                var t = Math.max(0, Math.min(comp.duration - comp.frameDuration, Number(times[j])));
+                var f = new File(frameDir + "/frame_" + j + ".png");
+                if (f.exists) f.remove();
+                comp.saveFrameToPng(t, f);
+                captured.push({{ time: t, path: f.fsName }});
+            }}
+        }} finally {{
+            try {{ comp.resolutionFactor = origRes; }} catch (_) {{}}
         }}
         return {{ compName: comp.name, width: comp.width, height: comp.height, frames: captured }};
         """

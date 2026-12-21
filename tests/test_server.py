@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
@@ -611,14 +612,14 @@ class TestAfterEffectsMCP(unittest.TestCase):
         self.assertEqual(len(server.handle_jsonrpc_request({"jsonrpc": "2.0", "id": 15, "method": "resources/list"})["result"]["resources"]), 3)
 
         # 4. Verify hyphenated Ease and Wizz keys ('start-and-end') pass validation (not falsely rejected as traversal)
-        res_ew = server.handle_tool_call(
-            "ae_apply_ease_and_wizz",
-            {"layer": 1, "propertyPath": "Position", "curve": "expo", "direction": "inout", "keys": "start-and-end"},
-            profile="normal",
-        )
-        # Should either succeed (if AE installed & running) or fail on AE/file lookup, NEVER on "Invalid ... parameter"
-        if not res_ew["ok"]:
-            self.assertNotIn("Invalid Ease and Wizz", res_ew["error"])
+        with unittest.mock.patch.object(server, "run_extendscript", return_value={"ok": True, "result": {"mocked": True}}):
+            res_ew = server.handle_tool_call(
+                "ae_apply_ease_and_wizz",
+                {"layer": 1, "propertyPath": "Position", "curve": "expo", "direction": "inout", "keys": "start-and-end"},
+                profile="normal",
+            )
+            if not res_ew["ok"]:
+                self.assertNotIn("Invalid Ease and Wizz", res_ew["error"])
 
     def test_roto_mask_subject_tracking_and_guards(self):
         import os
@@ -801,6 +802,247 @@ class TestAfterEffectsMCP(unittest.TestCase):
             self.assertEqual(blk["type"], "image")
             self.assertEqual(blk["mimeType"], "image/png")
             self.assertGreater(len(blk["data"]), 200)
+
+    def test_performance_and_render_optimizations(self):
+        # 1. Prelude caching in $.global shrinks per-call payload >15x & installs in 1 round trip
+        full_jsx = server.build_wrapped_jsx("return 1;", use_cached_prelude=False)
+        fast_jsx = server.build_wrapped_jsx("return 1;", use_cached_prelude=True)
+        self.assertGreater(len(full_jsx) / len(fast_jsx), 15.0)
+        self.assertIn("$.global.__agyPreludeVer", full_jsx)
+        self.assertIn("__agyNeedPrelude", fast_jsx)
+
+        # 2. CEP Bridge HTTP keep-alive & zero-disk-I/O token fast path
+        cep_html = (Path(__file__).resolve().parent.parent / "cep-bridge" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("keepAliveTimeout", cep_html)
+        self.assertIn("refreshDiskToken", cep_html)
+
+        # 3. ae_comp(action="optimize_render") routing + JSX generation
+        _, _, err_lite = ae_profiles.resolve_merged_tool_call("ae_comp", {"action": "optimize_render"}, "lightweight")
+        self.assertIsNotNone(err_lite)
+        tgt_n, _, err_n = ae_profiles.resolve_merged_tool_call("ae_comp", {"action": "optimize_render", "resolution": "half"}, "normal")
+        self.assertIsNone(err_n)
+        self.assertEqual(tgt_n, "ae_optimize_comp_render")
+
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        ae_roadmap_tools.handle_roadmap_tool(
+            "ae_optimize_comp_render",
+            {"resolution": "half", "draft3d": True, "replaceGaussianWithFastBoxBlur": True, "muteHeavyEffectsForPreview": True},
+            mock_run,
+        )
+        opt_jsx = captured["ae_optimize_comp_render"]
+        self.assertIn("resolutionFactor", opt_jsx)
+        self.assertIn("ADBE Box Blur2", opt_jsx)
+        self.assertIn("draft3d", opt_jsx)
+
+        # 4. Native batch setValuesAtTimes across keyframe/marker/pixel-art/roto tools
+        with unittest.mock.patch.object(server, "run_extendscript", side_effect=mock_run):
+            server.handle_tool_call(
+                "ae_set_keyframes",
+                {"layer": 1, "propertyPath": "Opacity", "keyframes": [{"time": 0, "value": 0}, {"time": 1, "value": 100}]},
+                profile="full",
+            )
+            self.assertIn("setValuesAtTimes", captured["ae_set_keyframes"])
+        ae_roadmap_tools.handle_roadmap_tool("ae_retime_keyframes", {"layer": 1, "propertyPath": "Opacity", "offsetSeconds": 1}, mock_run)
+        self.assertIn("setValuesAtTimes", captured["ae_retime_keyframes"])
+        ae_extensions.handle_extra_tool("ae_manage_markers", {"action": "add_bpm_grid", "bpm": 120}, mock_run, server.IPC_TEMP_DIR)
+        self.assertIn("setValuesAtTimes", captured["ae_manage_markers"])
+        ae_roadmap_tools.handle_roadmap_tool("ae_timeline_pixel_art", {"preset": "bad_apple", "mode": "comp_grid", "columns": 6, "rows": 4, "frameCount": 4}, mock_run)
+        self.assertIn("setValuesAtTimes", captured["ae_timeline_pixel_art"])
+
+        # 5. Lighter AE rendering: baked static lookAt, centralized sliders, Fast Box Blur, O(1) text fast path
+        ae_roadmap_tools.handle_roadmap_tool("ae_setup_proximity_effector", {"layers": [1, 2], "driveBlur": True}, mock_run)
+        prox_jsx = captured["ae_setup_proximity_effector"]
+        self.assertIn("Proximity Weight", prox_jsx)
+        self.assertIn("ADBE Box Blur2", prox_jsx)
+
+        ae_roadmap_tools.handle_roadmap_tool("ae_create_pie_chart", {"slices": [{"label": "A", "value": 60}, {"label": "B", "value": 40}]}, mock_run)
+        self.assertIn("Total Value (Auto)", captured["ae_create_pie_chart"])
+
+        ae_roadmap_tools.handle_roadmap_tool("ae_3d_spatial_layout", {"layout": "ring", "layers": [1, 2, 3], "faceCenter": True}, mock_run)
+        self.assertIn('oriProp.expression = ""', captured["ae_3d_spatial_layout"])
+        ae_roadmap_tools.handle_roadmap_tool("ae_3d_shape_builder", {"shape": "pyramid"}, mock_run)
+        self.assertIn('fOri.expression = ""', captured["ae_3d_shape_builder"])
+
+        ae_roadmap_tools.handle_roadmap_tool("ae_text_field_effector", {"layer": 1, "scaleBoost": 0, "maxRotation": 0}, mock_run)
+        tf_jsx = captured["ae_text_field_effector"]
+        self.assertIn("sourceRectAtTime(tRef, false)", tf_jsx)
+        self.assertIn("scaleVal !== 0", tf_jsx)
+
+        ae_extensions.handle_extra_tool("ae_apply_motion_preset", {"layer": 1, "preset": "zoom_in_blur"}, mock_run, server.IPC_TEMP_DIR)
+        self.assertIn("ADBE Box Blur2", captured["ae_apply_motion_preset"])
+        ae_extensions.handle_extra_tool("ae_set_text_style", {"layer": 1, "addBackgroundBox": True}, mock_run, server.IPC_TEMP_DIR)
+        self.assertIn("sourceText.numKeys > 0", captured["ae_set_text_style"])
+
+        # 6. Anime mask add-on: batched setValuesAtTimes, Fast Box Blur, exact FFT cyclic alignment
+        ae_roto_mask = server._load_anime_mask_addon()
+        self.assertIsNotNone(ae_roto_mask)
+        self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+        self.assertIn("ADBE Box Blur2", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+        self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_MANAGE_MASKS)
+        if ae_roto_mask.HAS_CV2:
+            import math
+            prev = [(100.0 * math.cos(2 * math.pi * i / 32), 100.0 * math.sin(2 * math.pi * i / 32)) for i in range(32)]
+            shifted = prev[11:] + prev[:11]
+            aligned = ae_roto_mask._align_ring_to_previous(shifted, prev)
+            max_err = max(math.hypot(aligned[i][0] - prev[i][0], aligned[i][1] - prev[i][1]) for i in range(32))
+            self.assertLess(max_err, 1e-6)
+
+    def test_wave2_batch_bake_dis_and_gpu_optimizations(self):
+        # 1. Zero-block CEP Bridge /ping endpoint, helper & redesigned Tools/Logs UI
+        cep_html = (Path(__file__).resolve().parent.parent / "cep-bridge" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('req.url === "/ping"', cep_html)
+        self.assertIn("TOOL_CATALOG", cep_html)
+        self.assertIn("pane-tools", cep_html)
+        self.assertIn("pane-logs", cep_html)
+        for removed_id in ('id="cmdCount"', 'id="lastLatency"', 'id="queueDepth"', 'id="pauseBtn"', 'id="rotateBtn"', "tbadge"):
+            self.assertNotIn(removed_id, cep_html, f"Removed UI element still present: {removed_id}")
+        self.assertTrue(callable(server.ping_cep_bridge))
+
+        # 2. ae_batch / ae_execute_jsx(steps=...) fuses multiple pure-JSX steps into ONE round trip + ONE undo group!
+        fused_calls = []
+
+        def fake_live(jsx, **kw):
+            fused_calls.append({"jsx": jsx, "label": kw.get("label"), "undo_name": kw.get("undo_name")})
+            return {
+                "ok": True,
+                "result": {
+                    "allSucceeded": True,
+                    "results": [
+                        {"step": 0, "tool": "ae_comp", "ok": True, "result": {"name": "BatchComp"}},
+                        {"step": 1, "tool": "ae_add_layer", "ok": True, "result": {"name": "BG"}},
+                        {"step": 2, "tool": "ae_add_layer", "ok": True, "result": {"name": "Title"}},
+                        {"step": 3, "tool": "ae_transform", "ok": True, "result": {"name": "Title"}},
+                    ],
+                },
+            }
+
+        with unittest.mock.patch.object(server, "_execute_extendscript_live", side_effect=fake_live):
+            b_res = server.handle_tool_call(
+                "ae_execute_jsx",
+                {
+                    "undoName": "Build Hero Scene",
+                    "steps": [
+                        {"tool": "ae_comp", "args": {"action": "create", "name": "BatchComp"}},
+                        {"tool": "ae_add_layer", "args": {"layerType": "solid", "name": "BG", "color": "#111118"}},
+                        {"tool": "ae_add_layer", "args": {"layerType": "text", "name": "Title", "text": "FAST"}},
+                        {"tool": "ae_transform", "args": {"layer": "Title", "opacity": 90}},
+                    ],
+                },
+                profile="lightweight",
+            )
+            self.assertTrue(b_res["ok"], f"batch failed: {b_res}")
+            self.assertEqual(b_res["result"]["fusedRoundTrips"], 1)
+            self.assertEqual(b_res["result"]["stepsExecuted"], 4)
+            self.assertEqual(len(fused_calls), 1)
+            self.assertIn("beginSuppressDialogs", fused_calls[0]["jsx"])
+            self.assertIn("draft3d", fused_calls[0]["jsx"])
+            self.assertIn("addComp", fused_calls[0]["jsx"])
+            self.assertIn("addSolid", fused_calls[0]["jsx"])
+            self.assertIn("addText", fused_calls[0]["jsx"])
+
+            # Profile boundary strictly enforced inside steps (lightweight blocks ae_3d_scene & nested ae_batch)
+            b_blocked = server.handle_tool_call(
+                "ae_execute_jsx",
+                {"steps": [{"tool": "ae_3d_scene", "args": {"action": "shape_builder", "shape": "cube"}}]},
+                profile="lightweight",
+            )
+            self.assertFalse(b_blocked["ok"])
+
+            b_nested = server.handle_tool_call(
+                "ae_batch",
+                {"steps": [{"tool": "ae_batch", "args": {"steps": []}}]},
+                profile="full",
+            )
+            self.assertFalse(b_nested["ok"])
+            self.assertIn("nested", b_nested["error"].lower())
+
+        # 3. ae_animate(action="bake_expressions") routing & native batched JSX
+        _, _, err_bake_lite = ae_profiles.resolve_merged_tool_call("ae_animate", {"action": "bake_expressions"}, "lightweight")
+        self.assertIsNotNone(err_bake_lite)
+        tgt_b, _, err_b = ae_profiles.resolve_merged_tool_call("ae_animate", {"action": "bake_expressions", "sampleStep": 2}, "normal")
+        self.assertIsNone(err_b)
+        self.assertEqual(tgt_b, "ae_bake_expressions")
+
+        captured = {}
+
+        def mock_run(jsx, **kw):
+            captured[kw.get("label", "unknown")] = jsx
+            return {"ok": True, "result": {}}
+
+        ae_roadmap_tools.handle_roadmap_tool("ae_bake_expressions", {"layer": 1, "sampleStep": 2}, mock_run)
+        bake_jsx = captured["ae_bake_expressions"]
+        self.assertIn("setValuesAtTimes", bake_jsx)
+        self.assertIn("valsNearlyEqual", bake_jsx)
+        self.assertIn("expressionEnabled = false", bake_jsx)
+
+        # 4. Deep ae_optimize_comp_render audit (proxies, 32-bpc, Cinema 4D, Motion Tile, live expressions)
+        ae_roadmap_tools.handle_roadmap_tool(
+            "ae_optimize_comp_render",
+            {"toggleProxies": "enable", "bitsPerChannel": 16, "switchToClassic3D": True},
+            mock_run,
+        )
+        opt2 = captured["ae_optimize_comp_render"]
+        self.assertIn("useProxy", opt2)
+        self.assertIn("bitsPerChannel", opt2)
+        self.assertIn("ADBE Advanced 3d", opt2)
+        self.assertIn("extreme_motion_tile", opt2)
+        self.assertIn("high_expression_count", opt2)
+
+        # 5. Viewer redraw draft3d guard on heavy multi-layer builders
+        ae_roadmap_tools.handle_roadmap_tool("ae_3d_spatial_layout", {"layout": "ring", "layers": [1, 2]}, mock_run)
+        self.assertIn("__prevDraft3dLayout", captured["ae_3d_spatial_layout"])
+        ae_roadmap_tools.handle_roadmap_tool("ae_3d_shape_builder", {"shape": "cube"}, mock_run)
+        self.assertIn("__prevDraft3dShape", captured["ae_3d_shape_builder"])
+        with unittest.mock.patch.object(server, "_execute_extendscript_live", side_effect=mock_run):
+            server.handle_tool_call("ae_decompose_text", {"layer": 1, "splitInto": "words"}, profile="full")
+            self.assertIn("__prevDraftDec", captured["ae_decompose_text"])
+
+        # 6. Anime mask Wave 2: DISOpticalFlow, seed ROI, work-res contours scaled to orig coords, parallel both-dir tracking
+        ae_roto_mask = server._load_anime_mask_addon()
+        self.assertIsNotNone(ae_roto_mask)
+        if ae_roto_mask.HAS_CV2:
+            import cv2, numpy as np
+            # Work-res contour coordinate scaling check (4x upscale -> exact source coords)
+            tiny_alpha = np.zeros((100, 100), dtype=np.float32)
+            tiny_alpha[25:75, 25:75] = 1.0
+            shapes, _ = ae_roto_mask.alpha_to_ae_contours(tiny_alpha, coord_scale_x=4.0, coord_scale_y=4.0)
+            self.assertEqual(len(shapes), 1)
+            xs = [v[0] for v in shapes[0]["vertices"]]
+            self.assertGreater(max(xs), 280.0)
+            self.assertLess(min(xs), 120.0)
+
+            # Mid-clip parallel forward+backward propagation test
+            with tempfile.TemporaryDirectory() as td:
+                vp = Path(td) / "bidir.mp4"
+                vw = cv2.VideoWriter(str(vp), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (240, 180))
+                for i in range(6):
+                    fr = np.full((180, 240, 3), (220, 210, 190), dtype=np.uint8)
+                    cx = 90 + i * 8
+                    cv2.rectangle(fr, (cx - 25, 45), (cx + 25, 145), (55, 70, 220), -1)
+                    cv2.rectangle(fr, (cx - 25, 45), (cx + 25, 145), (15, 15, 20), 2)
+                    vw.write(fr)
+                vw.release()
+                res_bi = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(vp),
+                    seed_time_sec=3.0 / 24.0,
+                    rect=[80, 35, 75, 120],
+                    fg_points=[[114, 95]],
+                    bg_points=[[15, 15]],
+                    propagate="both",
+                    style="anime",
+                    output_mode="ae_mask",
+                    keyframe_mode="hold",
+                )
+                self.assertEqual(res_bi["engineUsed"], "grabcut_dis_flow")
+                self.assertEqual(len(res_bi["maskFrames"]), 6)
+                self.assertGreaterEqual(len(res_bi["maskFrames"][0]["shapes"]), 1)
+                self.assertGreaterEqual(len(res_bi["maskFrames"][5]["shapes"]), 1)
+                Path(res_bi["previewPath"]).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

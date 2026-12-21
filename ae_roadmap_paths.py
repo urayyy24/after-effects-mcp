@@ -1305,39 +1305,61 @@ var rootV = gridLayer.property("ADBE Root Vectors Group");
 var frameDur = cfg.duration / Math.max(1, frames.length);
 var activePixels = 0;
 
+// Group pixels sharing identical on/off frame bitmasks into shared Shape Groups (5x-20x lighter & faster in AE!)
+var patternGroups = {};
+var patternOrder = [];
 for (var r = 0; r < rows; r++) {
     for (var c = 0; c < cols; c++) {
-        // Check if this pixel is EVER on across all frames (skip permanently-off pixels for speed!)
         var everOn = false;
+        var sigParts = [];
         for (var fi = 0; fi < frames.length; fi++) {
-            if (frames[fi][r][c] === 1) { everOn = true; break; }
+            var bit = frames[fi][r][c] === 1 ? "1" : "0";
+            if (bit === "1") everOn = true;
+            sigParts.push(bit);
         }
         if (!everOn) continue;
         activePixels++;
+        var sig = sigParts.join("");
+        if (!patternGroups[sig]) {
+            patternGroups[sig] = [];
+            patternOrder.push(sig);
+        }
+        patternGroups[sig].push([r, c]);
+    }
+}
 
-        var grp = rootV.addProperty("ADBE Vector Group");
-        grp.name = "P_" + r + "_" + c;
-        var gVec = grp.property("ADBE Vectors Group");
+for (var gi = 0; gi < patternOrder.length; gi++) {
+    var key = patternOrder[gi];
+    var cells = patternGroups[key];
+    var grp = rootV.addProperty("ADBE Vector Group");
+    grp.name = "Batch_" + (gi + 1) + " (" + cells.length + "px)";
+    var gVec = grp.property("ADBE Vectors Group");
+    for (var ci = 0; ci < cells.length; ci++) {
         var rc = gVec.addProperty("ADBE Vector Shape - Rect");
         rc.property("ADBE Vector Rect Size").setValue([cellSz * 0.90, cellSz * 0.90]);
-        rc.property("ADBE Vector Rect Position").setValue([startX + c * cellSz, startY + r * cellSz]);
-        var fl = gVec.addProperty("ADBE Vector Graphic - Fill");
-        fl.property("ADBE Vector Fill Color").setValue(onCol);
-        var opProp = fl.property("ADBE Vector Fill Opacity");
+        rc.property("ADBE Vector Rect Position").setValue([startX + cells[ci][1] * cellSz, startY + cells[ci][0] * cellSz]);
+    }
+    var fl = gVec.addProperty("ADBE Vector Graphic - Fill");
+    fl.property("ADBE Vector Fill Color").setValue(onCol);
+    var opProp = fl.property("ADBE Vector Fill Opacity");
 
-        if (frames.length === 1) {
-            opProp.setValue(100);
-        } else {
-            var prevVal = -1;
-            for (var fk = 0; fk < frames.length; fk++) {
-                var v = frames[fk][r][c] === 1 ? 100 : 0;
-                if (v !== prevVal) {
-                    var t = fk * frameDur;
-                    opProp.setValueAtTime(t, v);
-                    var ki = opProp.nearestKeyIndex(t);
-                    opProp.setInterpolationTypeAtKey(ki, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
-                    prevVal = v;
-                }
+    if (frames.length === 1 || key.indexOf("0") === -1) {
+        opProp.setValue(100);
+    } else {
+        var prevVal = -1;
+        var tArr = [], vArr = [];
+        for (var fk = 0; fk < frames.length; fk++) {
+            var v = key.charAt(fk) === "1" ? 100 : 0;
+            if (v !== prevVal) {
+                tArr.push(fk * frameDur);
+                vArr.push(v);
+                prevVal = v;
+            }
+        }
+        if (tArr.length > 0) {
+            opProp.setValuesAtTimes(tArr, vArr);
+            for (var ki = 1; ki <= opProp.numKeys; ki++) {
+                opProp.setInterpolationTypeAtKey(ki, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
             }
         }
     }

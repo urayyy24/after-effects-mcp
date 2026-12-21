@@ -325,25 +325,31 @@ if (!decompose) {
     var textProps = lyr.property("ADBE Text Properties");
     var animators = textProps.property("ADBE Text Animators");
 
-    // Shared char-position estimator expression block (works across single & multi-line text, JS & Legacy engines)
+    // Shared char-position estimator expression block:
+    // O(1) fast path for single-line text (0 loops, 0 regexes) + cached sourceRectAtTime(0) for static text!
     var charPosEstimator =
         'var eff = thisComp.layer("' + safeEff + '");\n' +
         'var rad = Math.max(1, eff.effect("Falloff Radius")("Slider"));\n' +
         'var useEase = eff.effect("Smooth Ease")("Checkbox") == 1;\n' +
-        'var raw = String(text.sourceText.value).replace(/\\r\\n/g, "\\r").replace(/\\n/g, "\\r");\n' +
-        'var lines = raw.split("\\r");\n' +
-        'var r = sourceRectAtTime(time, false);\n' +
-        'var lineCount = Math.max(1, lines.length);\n' +
-        'var idx = textIndex - 1;\n' +
-        'var acc = 0, myLine = 0, myCol = 0, myLineLen = 1;\n' +
-        'for (var li = 0; li < lines.length; li++) {\n' +
-        '  var cleanLine = lines[li].replace(/\\s+/g, "");\n' +
-        '  var nChars = cleanLine.length;\n' +
-        '  if (idx < acc + nChars) { myLine = li; myCol = idx - acc; myLineLen = Math.max(1, nChars); break; }\n' +
-        '  acc += nChars;\n' +
+        'var raw = String(text.sourceText.value);\n' +
+        'var tRef = (text.sourceText.numKeys > 0) ? time : 0;\n' +
+        'var r = sourceRectAtTime(tRef, false);\n' +
+        'var fx = 0.5, fy = 0.5;\n' +
+        'if (raw.indexOf("\\r") === -1 && raw.indexOf("\\n") === -1) {\n' +
+        '  fx = (textTotal > 1) ? ((textIndex - 0.5) / textTotal) : 0.5;\n' +
+        '} else {\n' +
+        '  var lines = raw.replace(/\\r\\n/g, "\\r").replace(/\\n/g, "\\r").split("\\r");\n' +
+        '  var lineCount = Math.max(1, lines.length);\n' +
+        '  var idx = textIndex - 1;\n' +
+        '  var acc = 0, myLine = 0, myCol = 0, myLineLen = 1;\n' +
+        '  for (var li = 0; li < lines.length; li++) {\n' +
+        '    var nChars = lines[li].replace(/\\s+/g, "").length;\n' +
+        '    if (idx < acc + nChars) { myLine = li; myCol = idx - acc; myLineLen = Math.max(1, nChars); break; }\n' +
+        '    acc += nChars;\n' +
+        '  }\n' +
+        '  fx = (myLineLen > 1) ? ((myCol + 0.5) / myLineLen) : 0.5;\n' +
+        '  fy = (lineCount > 1) ? ((myLine + 0.5) / lineCount) : 0.5;\n' +
         '}\n' +
-        'var fx = (myLineLen > 1) ? ((myCol + 0.5) / myLineLen) : 0.5;\n' +
-        'var fy = (lineCount > 1) ? ((myLine + 0.5) / lineCount) : 0.5;\n' +
         'var charLocal = [r.left + r.width * fx, r.top + r.height * fy];\n' +
         'var charComp = thisLayer.toComp(charLocal);\n' +
         'var effComp = eff.toComp(eff.anchorPoint);\n' +
@@ -351,6 +357,8 @@ if (!decompose) {
         'var dy = charComp[1] - effComp[1];\n' +
         'var d = Math.sqrt(dx * dx + dy * dy);\n' +
         'var falloff = useEase ? ease(d, 0, rad, 1, 0) : linear(d, 0, rad, 1, 0);\n';
+
+    var createdAnims = [];
 
     // Animator 1: Radial Push (with Attract overshoot clamp so pulled letters stop cleanly at the Null)
     var pushAnim = animators.addProperty("ADBE Text Animator");
@@ -369,37 +377,44 @@ if (!decompose) {
         'var pulling = (sign * pushS < 0);\n' +
         'var effFalloff = (pulling && Math.abs(pushS) > 0.001) ? Math.min(falloff, d / Math.abs(pushS)) : falloff;\n' +
         '[nx * sign * effFalloff * 100, ny * sign * effFalloff * 100, 0];';
+    createdAnims.push(pushAnim.name);
 
-    // Animator 2: Scale Boost (scalar falloff keeps scale symmetric)
-    var srAnim = animators.addProperty("ADBE Text Animator");
-    srAnim.name = "Magnetic Scale";
-    var srProps = srAnim.property("ADBE Text Animator Properties");
-    var srScale = srProps.addProperty("ADBE Text Scale 3D");
-    srScale.expression =
-        'var b = thisComp.layer("' + safeEff + '").effect("Scale Boost %")("Slider"); [100 + b, 100 + b, 100];';
-    var srSel = srAnim.property("ADBE Text Selectors").addProperty("ADBE Text Expressible Selector");
-    srSel.property("ADBE Text Range Type2").setValue(2); // Characters Excluding Spaces
-    srSel.property("ADBE Text Expressible Amount").expression =
-        charPosEstimator +
-        'falloff * 100;';
+    // Animator 2: Scale Boost (skipped if scaleBoost === 0 for lighter AE render!)
+    if (scaleVal !== 0) {
+        var srAnim = animators.addProperty("ADBE Text Animator");
+        srAnim.name = "Magnetic Scale";
+        var srProps = srAnim.property("ADBE Text Animator Properties");
+        var srScale = srProps.addProperty("ADBE Text Scale 3D");
+        srScale.expression =
+            'var b = thisComp.layer("' + safeEff + '").effect("Scale Boost %")("Slider"); [100 + b, 100 + b, 100];';
+        var srSel = srAnim.property("ADBE Text Selectors").addProperty("ADBE Text Expressible Selector");
+        srSel.property("ADBE Text Range Type2").setValue(2); // Characters Excluding Spaces
+        srSel.property("ADBE Text Expressible Amount").expression =
+            charPosEstimator +
+            'falloff * 100;';
+        createdAnims.push(srAnim.name);
+    }
 
-    // Animator 3: Directional Tilt (tilts left/right based on which side of Effector Null the glyph sits on)
-    var rotAnim = animators.addProperty("ADBE Text Animator");
-    rotAnim.name = "Magnetic Tilt";
-    var rotP = rotAnim.property("ADBE Text Animator Properties").addProperty("ADBE Text Rotation");
-    rotP.expression = 'thisComp.layer("' + safeEff + '").effect("Max Rotation")("Slider");';
-    var rotSel = rotAnim.property("ADBE Text Selectors").addProperty("ADBE Text Expressible Selector");
-    rotSel.property("ADBE Text Range Type2").setValue(2);
-    rotSel.property("ADBE Text Expressible Amount").expression =
-        charPosEstimator +
-        'var side = (dx >= 0) ? 1 : -1;\n' +
-        'side * falloff * 100;';
+    // Animator 3: Directional Tilt (skipped if maxRotation === 0 for lighter AE render!)
+    if (rotVal !== 0) {
+        var rotAnim = animators.addProperty("ADBE Text Animator");
+        rotAnim.name = "Magnetic Tilt";
+        var rotP = rotAnim.property("ADBE Text Animator Properties").addProperty("ADBE Text Rotation");
+        rotP.expression = 'thisComp.layer("' + safeEff + '").effect("Max Rotation")("Slider");';
+        var rotSel = rotAnim.property("ADBE Text Selectors").addProperty("ADBE Text Expressible Selector");
+        rotSel.property("ADBE Text Range Type2").setValue(2);
+        rotSel.property("ADBE Text Expressible Amount").expression =
+            charPosEstimator +
+            'var side = (dx >= 0) ? 1 : -1;\n' +
+            'side * falloff * 100;';
+        createdAnims.push(rotAnim.name);
+    }
 
     return {
         mode: "expression_selector",
         textLayer: lyr.name,
         effectorNull: effNull.name,
-        animatorsCreated: [pushAnim.name, srAnim.name, rotAnim.name]
+        animatorsCreated: createdAnims
     };
 }
 

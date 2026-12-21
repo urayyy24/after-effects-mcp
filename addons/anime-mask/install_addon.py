@@ -39,9 +39,38 @@ def main() -> int:
         return 1
 
     print("[ok] opencv-python, numpy, and Pillow are ready.")
+    try:
+        import cv2  # type: ignore
+        has_dis = hasattr(cv2, "DISOpticalFlow_create")
+        print(f"[ok] OpenCV {cv2.__version__} (DISOpticalFlow fast tracker: {'enabled' if has_dis else 'fallback'})")
+    except Exception:
+        pass
+
+    # Optional --gpu flag installs DirectML/CUDA ONNX acceleration for local .onnx anime models (e.g. isnet-anime)
+    if "--gpu" in sys.argv[1:]:
+        gpu_pkg = "onnxruntime-directml" if sys.platform == "win32" else "onnxruntime-gpu"
+        print(f"Installing optional GPU ONNX accelerator ({gpu_pkg})...")
+        # Avoid onnxruntime CPU/GPU namespace collision on Windows
+        subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "onnxruntime"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        g_res = subprocess.run([sys.executable, "-m", "pip", "install", gpu_pkg])
+        if g_res.returncode != 0:
+            print(f"[warn] Could not install {gpu_pkg} for this Python version; CPU/OpenCV DIS tracking still works great.")
+
+    try:
+        import onnxruntime as ort  # type: ignore
+        print(f"[ok] ONNX Runtime providers: {', '.join(ort.get_available_providers())}")
+    except Exception:
+        print("[info] Optional ONNX Runtime not installed. Pass --gpu to add GPU ONNX support for local anime .onnx models.")
+
     ff = shutil.which("ffmpeg")
     if ff:
-        print(f"[ok] ffmpeg detected: {ff} (luma_matte video export enabled)")
+        nv = False
+        try:
+            enc = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=5)
+            nv = enc.returncode == 0 and "h264_nvenc" in (enc.stdout or "")
+        except Exception:
+            pass
+        print(f"[ok] ffmpeg detected: {ff} (luma_matte video export enabled; NVENC GPU: {'ON' if nv else 'CPU libx264'})")
     else:
         print("[info] ffmpeg not found — editable `ae_mask` keyframes still work; install ffmpeg if you also want `luma_matte` MP4 export.")
 

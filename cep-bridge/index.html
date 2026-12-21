@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Antigravity MCP Bridge v2.1</title>
+  <title>Antigravity MCP Bridge v2.2</title>
   <style>
     :root {
       --bg: #1d1d21;
@@ -12,6 +12,7 @@
       --border: #35353f;
       --text: #ececf1;
       --muted: #9a9aa6;
+      --dim: #71717e;
       --accent: #6366f1;
       --accent-soft: rgba(99, 102, 241, 0.16);
       --ok: #4ade80;
@@ -36,6 +37,7 @@
       padding: 10px 11px;
       gap: 8px;
       overflow: hidden;
+      position: relative;
     }
 
     /* Header */
@@ -58,7 +60,7 @@
       align-items: center;
       justify-content: center;
       font-weight: 800;
-      font-size: 10px;
+      font-size: 9.5px;
       color: #fff;
       flex-shrink: 0;
     }
@@ -71,7 +73,7 @@
       text-overflow: ellipsis;
     }
     .ver {
-      font-size: 9.5px;
+      font-size: 9px;
       color: #a5b4fc;
       background: var(--accent-soft);
       border: 1px solid rgba(99, 102, 241, 0.35);
@@ -86,7 +88,7 @@
       gap: 5px;
       padding: 2.5px 8px;
       border-radius: 999px;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 600;
       background: var(--ok-bg);
       color: var(--ok);
@@ -104,52 +106,11 @@
       border-color: rgba(248, 113, 113, 0.3);
     }
     .dot {
-      width: 6.5px;
-      height: 6.5px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: currentColor;
       box-shadow: 0 0 6px currentColor;
-    }
-
-    /* Stats Grid */
-    .stats {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 5px;
-      flex-shrink: 0;
-    }
-    @media (max-width: 310px) {
-      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 7px;
-      min-width: 0;
-    }
-    .card-label {
-      color: var(--muted);
-      font-size: 8.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-    }
-    .card-value {
-      font-size: 12px;
-      font-weight: 600;
-      margin-top: 2px;
-      color: #f4f4f6;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .card-sub {
-      font-size: 9.5px;
-      color: var(--muted);
-      margin-top: 1px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     /* Active Comp Banner */
@@ -160,8 +121,8 @@
       gap: 8px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
+      border-radius: 7px;
+      padding: 6.5px 9px;
       flex-shrink: 0;
     }
     .comp-info { min-width: 0; flex: 1; }
@@ -174,34 +135,31 @@
       text-overflow: ellipsis;
     }
     .comp-meta {
-      font-size: 10px;
+      font-size: 9.5px;
       color: var(--muted);
-      margin-top: 1px;
+      margin-top: 1.5px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    /* Quick Action Deck */
+    /* Compact 2-Button Action Deck */
     .actions {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 5px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
       flex-shrink: 0;
-    }
-    @media (max-width: 310px) {
-      .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     button {
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 5px 6px;
+      border-radius: 6px;
+      padding: 5.5px 8px;
       font-size: 10.5px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -214,14 +172,232 @@
       color: #c7d2fe;
     }
     button.primary:hover { background: rgba(99, 102, 241, 0.28); color: #fff; }
-    button.warn {
-      background: var(--warn-bg);
-      border-color: rgba(251, 191, 36, 0.42);
-      color: var(--warn);
-    }
-    button.warn:hover { background: rgba(251, 191, 36, 0.24); }
+    .mini-btn { padding: 3px 8px; font-size: 10px; border-radius: 5px; }
 
-    /* Log Header & Filters */
+    /* Tabs */
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--surface-deep);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2.5px;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      padding: 4.5px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+    .tab-btn:hover { background: rgba(255, 255, 255, 0.04); border-color: transparent; color: var(--text); }
+    .tab-btn.active {
+      background: var(--surface);
+      border-color: #444452;
+      color: #fff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    }
+    .tab-count {
+      font-size: 9px;
+      color: #a5b4fc;
+      background: rgba(99, 102, 241, 0.16);
+      padding: 0.5px 5.5px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    /* Tab Panes */
+    .pane {
+      display: none;
+      flex: 1 1 auto;
+      min-height: 0;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .pane.active { display: flex; }
+
+    /* Search & Tier Filter Row */
+    .search-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      background: var(--surface-deep);
+      border: 1px solid #2e2e39;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 10.5px;
+      color: var(--text);
+      outline: none;
+      font-family: inherit;
+    }
+    .search-input::placeholder { color: var(--dim); }
+    .search-input:focus { border-color: rgba(99, 102, 241, 0.6); }
+    .tier-pills { display: flex; gap: 3px; flex-shrink: 0; }
+    .pill {
+      padding: 2.5px 7px;
+      font-size: 9.5px;
+      font-weight: 600;
+      border-radius: 999px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+    .pill.active {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.5);
+      color: #e0e7ff;
+    }
+    @media (max-width: 315px) {
+      .search-row { flex-direction: column; align-items: stretch; }
+      .tier-pills { justify-content: flex-start; }
+    }
+
+    /* Grouped Tools Accordion */
+    .groups {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 1px;
+    }
+    .groups::-webkit-scrollbar,
+    .log::-webkit-scrollbar { width: 5px; }
+    .groups::-webkit-scrollbar-track,
+    .log::-webkit-scrollbar-track { background: transparent; }
+    .groups::-webkit-scrollbar-thumb,
+    .log::-webkit-scrollbar-thumb { background: #363643; border-radius: 999px; }
+
+    .group {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8.5px;
+      background: rgba(255, 255, 255, 0.025);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      cursor: pointer;
+    }
+    .group-head:hover { background: rgba(255, 255, 255, 0.05); }
+    .group.collapsed .group-head { border-bottom: none; }
+    .group.collapsed .group-body { display: none; }
+    .group-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #f3f3f7;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    .chev {
+      color: var(--dim);
+      font-size: 9px;
+      width: 10px;
+      display: inline-block;
+      text-align: center;
+    }
+    .group-meta {
+      font-size: 9px;
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .group-body { display: flex; flex-direction: column; }
+    .tool-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5.5px 9px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+    .tool-row:last-child { border-bottom: none; }
+    .tool-row:hover { background: rgba(99, 102, 241, 0.13); }
+    .tool-left { min-width: 0; flex: 1; }
+    .tool-name {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #e9e9ef;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tool-desc {
+      font-size: 9px;
+      color: var(--muted);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .copy-chip {
+      font-size: 8.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(99, 102, 241, 0.24);
+      color: #e0e7ff;
+      border: 1px solid rgba(99, 102, 241, 0.45);
+      opacity: 0;
+      transition: opacity 0.12s;
+      flex-shrink: 0;
+    }
+    .tool-row:hover .copy-chip { opacity: 1; }
+
+    /* Toast */
+    .toast {
+      position: absolute;
+      bottom: 30px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      background: #14532d;
+      color: #bbf7d0;
+      border: 1px solid #22c55e;
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 4.5px 11px;
+      border-radius: 999px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+      white-space: nowrap;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s, transform 0.16s;
+      z-index: 20;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Log Header & Stream */
     .log-header {
       display: flex;
       align-items: center;
@@ -230,33 +406,17 @@
       flex-shrink: 0;
     }
     .filters { display: flex; gap: 4px; align-items: center; }
-    .pill {
-      padding: 2px 7px;
-      font-size: 10px;
-      border-radius: 999px;
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-    }
-    .pill.active {
-      background: var(--accent-soft);
-      border-color: rgba(99, 102, 241, 0.5);
-      color: #e0e7ff;
-    }
     .log-tools { display: flex; gap: 4px; }
-    .mini-btn { padding: 2px 6px; font-size: 10px; }
-
-    /* Live Log Stream */
     .log {
       flex: 1 1 auto;
       min-height: 90px;
       background: var(--surface-deep);
       border: 1px solid #2b2b34;
-      border-radius: 6px;
+      border-radius: 7px;
       padding: 5px 6px;
       overflow-y: auto;
       font-family: Consolas, "Cascadia Mono", monospace;
-      font-size: 10.5px;
+      font-size: 10px;
       user-select: text;
     }
     .log-row {
@@ -267,9 +427,9 @@
       border-bottom: 1px solid rgba(255, 255, 255, 0.035);
     }
     .log-row:last-child { border-bottom: none; }
-    .log-time { color: #6e6e7c; flex-shrink: 0; font-size: 9.5px; }
+    .log-time { color: #6e6e7c; flex-shrink: 0; font-size: 9px; }
     .log-tag {
-      font-size: 8.5px;
+      font-size: 8px;
       font-weight: 700;
       padding: 1px 4px;
       border-radius: 3px;
@@ -295,20 +455,17 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       font-size: 9.5px;
       color: var(--muted);
       flex-shrink: 0;
     }
-    .footer-right { display: flex; align-items: center; gap: 6px; }
-    .link-btn {
-      background: none;
-      border: none;
-      color: #93c5fd;
-      padding: 0;
-      font-size: 9.5px;
-      cursor: pointer;
+    .footer-left {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .link-btn:hover { background: none; text-decoration: underline; color: #bfdbfe; }
+    .footer-right { flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -316,32 +473,9 @@
     <div class="brand">
       <span class="logo">AG</span>
       <span class="title">Antigravity MCP Bridge</span>
-      <span class="ver">v2.1</span>
+      <span class="ver">v2.2</span>
     </div>
     <span id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">Starting...</span></span>
-  </div>
-
-  <div class="stats">
-    <div class="card">
-      <div class="card-label">Commands</div>
-      <div class="card-value" id="cmdCount">0</div>
-      <div class="card-sub" id="errSub">0 errors</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Latency</div>
-      <div class="card-value" id="lastLatency">-- ms</div>
-      <div class="card-sub" id="avgLatency">avg -- ms</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Queue</div>
-      <div class="card-value" id="queueDepth">Idle</div>
-      <div class="card-sub" id="modeSub">127.0.0.1:8765</div>
-    </div>
-    <div class="card">
-      <div class="card-label">Uptime</div>
-      <div class="card-value" id="uptimeVal">0m 0s</div>
-      <div class="card-sub" id="authSub">Token Secured</div>
-    </div>
   </div>
 
   <div class="comp-bar">
@@ -353,38 +487,57 @@
   </div>
 
   <div class="actions">
-    <button id="pauseBtn" type="button" title="Pause/resume incoming AI commands">Pause AI</button>
     <button id="undoBtn" type="button" title="Undo the last After Effects action (Ctrl+Z)">Undo Last</button>
     <button id="purgeBtn" type="button" title="Purge All Memory & Disk Cache">Purge Cache</button>
-    <button id="rotateBtn" type="button" title="Rotate 256-bit local bridge auth token">Rotate Key</button>
   </div>
 
-  <div class="log-header">
-    <div class="filters">
-      <button class="pill active" data-filter="ALL" type="button">All</button>
-      <button class="pill" data-filter="OK" type="button">OK</button>
-      <button class="pill" data-filter="ERR" type="button">Errors</button>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="tools" type="button">Tools <span id="groupCountBadge" class="tab-count">7 groups</span></button>
+    <button class="tab-btn" data-tab="logs" type="button">Logs</button>
+  </div>
+
+  <!-- TOOLS TAB (DEFAULT) -->
+  <div id="pane-tools" class="pane active">
+    <div class="search-row">
+      <input id="toolSearch" class="search-input" type="text" placeholder="Search tools or prompts..." />
+      <div class="tier-pills">
+        <button class="pill active" data-tier="all" type="button">All</button>
+        <button class="pill" data-tier="lite" type="button">Lite</button>
+        <button class="pill" data-tier="norm" type="button">Norm</button>
+        <button class="pill" data-tier="full" type="button">Full</button>
+      </div>
     </div>
-    <div class="log-tools">
-      <button id="copyBtn" class="mini-btn" type="button">Copy</button>
-      <button id="clearBtn" class="mini-btn" type="button">Clear</button>
+    <div id="toolGroups" class="groups"></div>
+  </div>
+
+  <!-- LOGS TAB -->
+  <div id="pane-logs" class="pane">
+    <div class="log-header">
+      <div class="filters">
+        <button class="pill active" data-filter="ALL" type="button">All</button>
+        <button class="pill" data-filter="OK" type="button">OK</button>
+        <button class="pill" data-filter="ERR" type="button">Errors</button>
+      </div>
+      <div class="log-tools">
+        <button id="copyBtn" class="mini-btn" type="button">Copy</button>
+        <button id="clearBtn" class="mini-btn" type="button">Clear</button>
+      </div>
+    </div>
+    <div class="log" id="logBox">
+      <div class="log-empty">Waiting for MCP commands...</div>
     </div>
   </div>
 
-  <div class="log" id="logBox">
-    <div class="log-empty">Waiting for MCP commands...</div>
-  </div>
+  <div id="toastEl" class="toast"></div>
 
   <div class="footer">
-    <span id="roleFooter">Transport: Initializing...</span>
-    <div class="footer-right">
-      <span id="aeVerFooter">AE --</span>
-    </div>
+    <span id="uptimeFooter" class="footer-left">Uptime 0m 0s &middot; Token Secured</span>
+    <span id="aeVerFooter" class="footer-right">AE --</span>
   </div>
 
   <script>
     (function () {
-      var VERSION = "2.1.0";
+      var VERSION = "2.2.0";
       var PORT = 8765;
       var HOST = "127.0.0.1";
       var MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap
@@ -403,29 +556,118 @@
       var aeVersion = "";
       var events = [];
       var activeFilter = "ALL";
+      var activeTier = "all";
+      var searchQuery = "";
       var isDaemonClient = false;
+      var toastTimer = null;
 
       // FIFO ExtendScript execution queue (prevents concurrent evalScript collisions inside AE)
       var evalQueue = [];
       var evalRunning = false;
 
+      // Grouped capability catalog (tier: 'lite' | 'norm' | 'full'; Lite <= Norm <= Full)
+      var TOOL_CATALOG = [
+        {
+          id: "project_comps",
+          title: "Project & Comps",
+          openDefault: true,
+          items: [
+            { name: "Create / Manage Comps", desc: "New comps, resize, duration, fps, background color", tier: "lite", prompt: "Create a 1920x1080 24fps composition named Main lasting 10 seconds" },
+            { name: "Optimize Comp Render", desc: "Audit heavy FX, 32-bpc, proxies & swap to Fast Box Blur", tier: "norm", prompt: "Optimize this comp for faster preview and audit heavy effects" },
+            { name: "Markers & BPM Beat Grid", desc: "Add batch markers or sync a BPM beat grid to the comp", tier: "norm", prompt: "Add a 128 BPM beat marker grid across the active composition" },
+            { name: "Organize & Version-Up Project", desc: "Auto-sort folders, clean unused footage, save _v002", tier: "norm", prompt: "Organize the project into folders and version-up the .aep file" },
+            { name: "Audit Comp Layout", desc: "Check title-safe margins, overlaps & off-center anchors", tier: "norm", prompt: "Audit the active composition layout for overlaps and safe-zone issues" }
+          ]
+        },
+        {
+          id: "animation_motion",
+          title: "Animation & Motion",
+          openDefault: true,
+          items: [
+            { name: "Keyframes & Expressions", desc: "Batched C++ keyframes, get keys, set/clear expressions", tier: "lite", prompt: "Animate the selected layer Opacity from 0 to 100 over 0.6s with smooth ease" },
+            { name: "Motion Presets", desc: "pop_in, slide_in, zoom_in_blur, float_idle, typewriter, trim", tier: "norm", prompt: "Apply a snappy pop_in motion preset to the selected layer" },
+            { name: "Bezier & Ease and Wizz", desc: "Expo, elastic, bounce, back curves & cubic-bezier easing", tier: "norm", prompt: "Apply an easeOutExpo bezier curve to the selected layer's Position keyframes" },
+            { name: "Retime & Reverse Keyframes", desc: "Shift, speed-scale, or reverse keyframes cleanly", tier: "norm", prompt: "Speed up the selected layer's Position keyframes by 1.5x" },
+            { name: "Bake Expressions", desc: "Convert live JS expressions into fast C++ keyframes", tier: "norm", prompt: "Bake expressions on the selected layer into keyframes for faster rendering" }
+          ]
+        },
+        {
+          id: "text_shapes_masks",
+          title: "Text, Shapes & Masks",
+          openDefault: false,
+          items: [
+            { name: "Anime Mask Tracking", desc: "Dead-frame cut, DIS flow, ink-edge snap & GPU luma matte", tier: "norm", prompt: "Track the anime subject on layer 1 with dead-frame compaction and preview first" },
+            { name: "Style Text & Auto BG Box", desc: "Typography, tracking, leading & responsive background box", tier: "norm", prompt: "Style the title text bold white with an auto-resizing rounded background box" },
+            { name: "Text Field Effector & Decompose", desc: "Magnetic repel/attract null or split text to words/chars", tier: "norm", prompt: "Attach a magnetic repel Text Field Effector null to the selected text layer" },
+            { name: "SVG / Image to Bezier Paths", desc: "Trace logos or SVGs to editable shape layers or masks", tier: "norm", prompt: "Trace this SVG/image into clean Bezier shape paths in the active comp" },
+            { name: "Layer Masks & Shape Modifiers", desc: "Add/feather masks, gradients, Merge/Offset Paths, Round Corners", tier: "lite", prompt: "Add a rounded rectangle mask with 12px feather to the selected layer" }
+          ]
+        },
+        {
+          id: "layers_layout",
+          title: "Layers & Layout",
+          openDefault: false,
+          items: [
+            { name: "Add Solids, Text, Shapes & Nulls", desc: "Create 2D/3D layers, cameras, lights & adjustment layers", tier: "lite", prompt: "Add a dark #12141c background solid and a centered title text layer" },
+            { name: "Align, Distribute & Sequence", desc: "Grid/row align, stagger, sequence clips with crossfades", tier: "norm", prompt: "Align selected layers horizontally and sequence them with 0.3s crossfades" },
+            { name: "Modify, Transform & Precompose", desc: "Batch opacity/scale/parenting, center anchor, precompose", tier: "lite", prompt: "Center the anchor point on the selected layer and scale it to 110%" },
+            { name: "Auto-Rename (Name My Mess)", desc: "Cleanly rename unnamed layers while updating expressions", tier: "norm", prompt: "Run Name My Mess to clean up layer names safely with expression updates" }
+          ]
+        },
+        {
+          id: "effects_audio_scripts",
+          title: "Effects, Audio & Scripts",
+          openDefault: false,
+          items: [
+            { name: "Apply & Manage Effects", desc: "Add, tweak, toggle, reorder or copy effects across layers", tier: "lite", prompt: "Apply Fast Box Blur (radius 12) and Glow to the selected layer" },
+            { name: "Apply .ffx Presets", desc: "Search and apply installed After Effects animation presets", tier: "norm", prompt: "Apply an installed .ffx preset to the selected layer" },
+            { name: "Audio Levels, Fades & Keys", desc: "Set dB gain, smooth fade-in/out, Convert Audio to Keyframes", tier: "norm", prompt: "Fade in layer audio over 0.5s, set level to -6 dB, and convert audio to keyframes" },
+            { name: "Installed Scripts & Plugins", desc: "List installed effects/scripts or launch ScriptUI panels", tier: "norm", prompt: "List my installed After Effects scripts and plugins" }
+          ]
+        },
+        {
+          id: "rigs_3d_pixel",
+          title: "Rigs, 3D & Pixel Art",
+          openDefault: false,
+          items: [
+            { name: "Master Controller & Color Linker", desc: "Central Null sliders/checkboxes linked across layers", tier: "norm", prompt: "Create a Master Controller null with Color and Glow Intensity controls" },
+            { name: "Dynamic Pie / Donut Chart", desc: "Slider-driven slices, gaps, labels & draw-on animation", tier: "norm", prompt: "Create an animated 4-slice donut chart with slider controls" },
+            { name: "Proximity Scroll Effector", desc: "Scale, opacity, Z-pop & Fast Box Blur driven by a focus Null", tier: "norm", prompt: "Set up a vertical proximity scroll effector rig on the selected layers" },
+            { name: "2D / 3D Billboard Orbit Rig", desc: "Orbit layers around a center object while facing camera", tier: "norm", prompt: "Create a 3D billboard orbit rig rotating the selected layers around center" },
+            { name: "3D Camera, Parallax & Shapes", desc: "Camera + DOF rig, parallax scenes, 3D rings/helices & cubes", tier: "full", prompt: "Build a Classic-3D cube shape rig with auto-shading in the active comp" },
+            { name: "Timeline Pixel Art (On-Demand)", desc: "Isolated Bad Apple / pixel-art comp without touching active comp", tier: "full", prompt: "Create a Bad Apple timeline pixel art animation in a brand-new comp" }
+          ]
+        },
+        {
+          id: "batch_preview",
+          title: "Batch & Preview",
+          openDefault: false,
+          items: [
+            { name: "Multi-Step Fused Batch", desc: "Combine up to 60 steps into 1 AE round trip & 1 Undo", tier: "lite", prompt: "Build a complete lower-third title scene in a single ae_batch call" },
+            { name: "Capture Frame & Storyboard", desc: "Draft-resolution inline frame preview or multi-frame sheet", tier: "lite", prompt: "Capture a preview frame of the active composition at the current time" },
+            { name: "Render Comp & Render Queue", desc: "Queue/start renders or headless aerender background export", tier: "lite", prompt: "Add the active composition to the Render Queue and list templates" },
+            { name: "Run ES3 ExtendScript", desc: "Execute custom After Effects scripting with JSON return", tier: "lite", prompt: "Run a quick ExtendScript snippet to inspect all layers in the active comp" }
+          ]
+        }
+      ];
+
+      var groupOpenState = {};
+      for (var gi = 0; gi < TOOL_CATALOG.length; gi++) {
+        groupOpenState[TOOL_CATALOG[gi].id] = Boolean(TOOL_CATALOG[gi].openDefault);
+      }
+
       // DOM elements
       var statusBadge = document.getElementById("statusBadge");
       var statusText = document.getElementById("statusText");
-      var cmdCountEl = document.getElementById("cmdCount");
-      var errSubEl = document.getElementById("errSub");
-      var lastLatencyEl = document.getElementById("lastLatency");
-      var avgLatencyEl = document.getElementById("avgLatency");
-      var queueDepthEl = document.getElementById("queueDepth");
-      var modeSubEl = document.getElementById("modeSub");
-      var uptimeValEl = document.getElementById("uptimeVal");
-      var authSubEl = document.getElementById("authSub");
       var activeCompEl = document.getElementById("activeCompName");
       var activeCompMetaEl = document.getElementById("activeCompMeta");
       var logBox = document.getElementById("logBox");
-      var pauseBtn = document.getElementById("pauseBtn");
-      var roleFooter = document.getElementById("roleFooter");
+      var toolGroupsEl = document.getElementById("toolGroups");
+      var toolSearchEl = document.getElementById("toolSearch");
+      var groupCountBadgeEl = document.getElementById("groupCountBadge");
+      var uptimeFooterEl = document.getElementById("uptimeFooter");
       var aeVerFooter = document.getElementById("aeVerFooter");
+      var toastEl = document.getElementById("toastEl");
 
       function fmtUptime(sec) {
         var s = Math.max(0, Math.floor(sec || 0));
@@ -435,6 +677,176 @@
         if (h > 0) return h + "h " + m + "m";
         return m + "m " + r + "s";
       }
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toastEl.classList.remove("show");
+        }, 2100);
+      }
+
+      function copyTextToClipboard(txt) {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = txt;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function tierMatches(itemTier, filterTier) {
+        if (filterTier === "all" || filterTier === "full") return true;
+        if (filterTier === "lite") return itemTier === "lite";
+        if (filterTier === "norm") return itemTier === "lite" || itemTier === "norm";
+        return true;
+      }
+
+      function renderToolCatalog() {
+        toolGroupsEl.innerHTML = "";
+        var q = String(searchQuery || "").toLowerCase().replace(/^\s+|\s+$/g, "");
+        var visibleGroups = 0;
+        var totalItems = 0;
+
+        for (var i = 0; i < TOOL_CATALOG.length; i++) {
+          var grp = TOOL_CATALOG[i];
+          var matched = [];
+          for (var j = 0; j < grp.items.length; j++) {
+            var it = grp.items[j];
+            if (!tierMatches(it.tier, activeTier)) continue;
+            if (q) {
+              var hay = (grp.title + " " + it.name + " " + it.desc + " " + it.prompt).toLowerCase();
+              if (hay.indexOf(q) === -1) continue;
+            }
+            matched.push(it);
+          }
+          if (matched.length === 0) continue;
+
+          visibleGroups++;
+          totalItems += matched.length;
+          var isOpen = q ? true : Boolean(groupOpenState[grp.id]);
+
+          var gDiv = document.createElement("div");
+          gDiv.className = "group" + (isOpen ? "" : " collapsed");
+
+          var head = document.createElement("div");
+          head.className = "group-head";
+          var titleSpan = document.createElement("span");
+          titleSpan.className = "group-title";
+          var chev = document.createElement("span");
+          chev.className = "chev";
+          chev.textContent = isOpen ? "\u25BE" : "\u25B8";
+          titleSpan.appendChild(chev);
+          titleSpan.appendChild(document.createTextNode(grp.title));
+
+          var metaSpan = document.createElement("span");
+          metaSpan.className = "group-meta";
+          metaSpan.textContent = matched.length + (matched.length === 1 ? " tool" : " tools");
+
+          head.appendChild(titleSpan);
+          head.appendChild(metaSpan);
+
+          (function (groupId) {
+            head.onclick = function () {
+              groupOpenState[groupId] = !groupOpenState[groupId];
+              renderToolCatalog();
+            };
+          })(grp.id);
+
+          var body = document.createElement("div");
+          body.className = "group-body";
+
+          for (var m = 0; m < matched.length; m++) {
+            var item = matched[m];
+            var row = document.createElement("div");
+            row.className = "tool-row";
+            row.title = 'Click to copy example prompt: "' + item.prompt + '"';
+
+            var left = document.createElement("div");
+            left.className = "tool-left";
+            var nDiv = document.createElement("div");
+            nDiv.className = "tool-name";
+            nDiv.textContent = item.name;
+            var dDiv = document.createElement("div");
+            dDiv.className = "tool-desc";
+            dDiv.textContent = item.desc;
+            left.appendChild(nDiv);
+            left.appendChild(dDiv);
+
+            var chip = document.createElement("span");
+            chip.className = "copy-chip";
+            chip.textContent = "Copy prompt";
+
+            row.appendChild(left);
+            row.appendChild(chip);
+
+            (function (promptTxt) {
+              row.onclick = function () {
+                if (copyTextToClipboard(promptTxt)) {
+                  showToast('\u2713 Copied: "' + promptTxt + '"');
+                }
+              };
+            })(item.prompt);
+
+            body.appendChild(row);
+          }
+
+          gDiv.appendChild(head);
+          gDiv.appendChild(body);
+          toolGroupsEl.appendChild(gDiv);
+        }
+
+        if (visibleGroups === 0) {
+          var empty = document.createElement("div");
+          empty.className = "log-empty";
+          empty.textContent = "No tools match your filter.";
+          toolGroupsEl.appendChild(empty);
+        }
+
+        groupCountBadgeEl.textContent = visibleGroups + (visibleGroups === 1 ? " group" : " groups");
+      }
+
+      // Tabs
+      var tabBtns = document.querySelectorAll(".tab-btn[data-tab]");
+      for (var ti = 0; ti < tabBtns.length; ti++) {
+        (function (btn) {
+          btn.onclick = function () {
+            var target = btn.getAttribute("data-tab");
+            for (var k = 0; k < tabBtns.length; k++) tabBtns[k].classList.remove("active");
+            btn.classList.add("active");
+            document.getElementById("pane-tools").classList.toggle("active", target === "tools");
+            document.getElementById("pane-logs").classList.toggle("active", target === "logs");
+          };
+        })(tabBtns[ti]);
+      }
+
+      // Tier filter pills
+      var tierBtns = document.querySelectorAll(".pill[data-tier]");
+      for (var pi = 0; pi < tierBtns.length; pi++) {
+        (function (btn) {
+          btn.onclick = function () {
+            activeTier = btn.getAttribute("data-tier") || "all";
+            for (var k = 0; k < tierBtns.length; k++) tierBtns[k].classList.remove("active");
+            btn.classList.add("active");
+            renderToolCatalog();
+          };
+        })(tierBtns[pi]);
+      }
+
+      toolSearchEl.oninput = function () {
+        searchQuery = toolSearchEl.value || "";
+        renderToolCatalog();
+      };
+
+      renderToolCatalog();
 
       function setStatus(state, text) {
         statusText.textContent = text;
@@ -488,12 +900,7 @@
       }
 
       function updateStatsUI(snap) {
-        cmdCountEl.textContent = String(snap.commandsExecuted);
-        errSubEl.textContent = snap.errors + (snap.errors === 1 ? " error" : " errors");
-        lastLatencyEl.textContent = (snap.lastLatencyMs !== null && snap.lastLatencyMs !== undefined) ? (snap.lastLatencyMs + " ms") : "-- ms";
-        avgLatencyEl.textContent = (snap.avgLatencyMs !== null && snap.avgLatencyMs !== undefined) ? ("avg " + snap.avgLatencyMs + " ms") : "avg -- ms";
-        queueDepthEl.textContent = snap.queueDepth > 0 ? (snap.queueDepth + " active") : "Idle";
-        uptimeValEl.textContent = fmtUptime(snap.uptimeSec);
+        uptimeFooterEl.textContent = "Uptime " + fmtUptime(snap.uptimeSec) + " \u00B7 Token Secured";
         if (snap.activeComp) {
           activeCompEl.textContent = snap.activeComp;
           activeCompMetaEl.textContent = snap.activeCompMeta || "Active composition";
@@ -504,12 +911,9 @@
         if (snap.aeVersion) {
           aeVerFooter.textContent = "AE " + snap.aeVersion;
         }
-        pauseBtn.textContent = snap.paused ? "Resume AI" : "Pause AI";
         if (snap.paused) {
-          pauseBtn.classList.add("warn");
           setStatus("paused", "Paused");
         } else {
-          pauseBtn.classList.remove("warn");
           setStatus("online", isDaemonClient ? "Synced (Daemon)" : "Secured");
         }
       }
@@ -582,7 +986,7 @@
         };
       }
 
-      // Filter pills
+      // Log filter pills
       var filterBtns = document.querySelectorAll(".pill[data-filter]");
       for (var fi = 0; fi < filterBtns.length; fi++) {
         (function (btn) {
@@ -659,33 +1063,28 @@
         return generated;
       }
 
-      function rotateToken() {
-        var tokPath = getTokenPath();
-        var fresh = crypto.randomBytes(32).toString("hex");
-        fs.writeFileSync(tokPath, fresh, { encoding: "utf8", mode: 0o600 });
-        authToken = fresh;
-        authSubEl.textContent = "Key Rotated";
-        setTimeout(function () { authSubEl.textContent = "Token Secured"; }, 2500);
-        writeBridgeLog("Bridge auth token rotated from panel.");
-        pushEvent("INFO", "Rotated 256-bit bridge token (server picks it up automatically).");
-      }
-
       var authToken = loadOrCreateToken();
+      var tokenLastCheckedAt = Date.now();
+      var tokenLastMtimeMs = 0;
 
-      function refreshDiskToken() {
+      function refreshDiskToken(force) {
+        var now = Date.now();
+        if (!force && (now - tokenLastCheckedAt) < 1500) return;
+        tokenLastCheckedAt = now;
         try {
           var tokPath = getTokenPath();
-          if (fs.existsSync(tokPath)) {
+          var st = fs.statSync(tokPath);
+          if (force || st.mtimeMs !== tokenLastMtimeMs) {
             var diskTok = fs.readFileSync(tokPath, "utf8").trim();
-            if (diskTok.length >= 32) authToken = diskTok;
+            if (diskTok.length >= 32) {
+              authToken = diskTok;
+              tokenLastMtimeMs = st.mtimeMs;
+            }
           }
         } catch (_) {}
       }
 
-      function isAuthorized(req) {
-        refreshDiskToken();
-        var provided = req.headers["x-ae-mcp-token"];
-        if (!provided || typeof provided !== "string") return false;
+      function _tokenEquals(provided) {
         var a = Buffer.from(provided, "utf8");
         var b = Buffer.from(authToken, "utf8");
         if (a.length !== b.length) return false;
@@ -694,6 +1093,16 @@
         } catch (_) {
           return false;
         }
+      }
+
+      function isAuthorized(req) {
+        var provided = req.headers["x-ae-mcp-token"];
+        if (!provided || typeof provided !== "string") return false;
+        // Fast path: 0 disk I/O when token matches in-memory secret
+        if (_tokenEquals(provided)) return true;
+        // Fallback: force-check disk in case token was rotated
+        refreshDiskToken(true);
+        return _tokenEquals(provided);
       }
 
       function isValidHost(req) {
@@ -753,25 +1162,9 @@
 
       document.getElementById("copyBtn").onclick = function () {
         var txt = events.map(function (e) { return "[" + e.time + "] [" + e.tag + "] " + e.msg; }).join("\n");
-        try {
-          var ta = document.createElement("textarea");
-          ta.value = txt;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          document.body.removeChild(ta);
+        if (copyTextToClipboard(txt)) {
+          showToast("\u2713 Copied " + events.length + " log entries");
           pushEvent("INFO", "Copied " + events.length + " log entries to clipboard.");
-        } catch (_) {}
-      };
-
-      pauseBtn.onclick = function () {
-        var nextAction = paused ? "resume" : "pause";
-        if (isDaemonClient) {
-          callDaemonAPI("POST", "/control", { action: nextAction }, function () { pollDaemonTelemetry(); });
-        } else {
-          paused = !paused;
-          pushEvent(paused ? "WARN" : "INFO", paused ? "Bridge PAUSED by user (HTTP 503)." : "Bridge RESUMED.");
-          updateStatsUI(getLocalSnapshot());
         }
       };
 
@@ -780,7 +1173,10 @@
           callDaemonAPI("POST", "/control", { action: "undo" }, function () { pollDaemonTelemetry(); });
         } else {
           enqueueExtendScript("(function(){ app.executeCommand(16); return 'ok'; })();", function (err) {
-            if (!err) pushEvent("INFO", "Executed After Effects Undo (Ctrl+Z).");
+            if (!err) {
+              pushEvent("INFO", "Executed After Effects Undo (Ctrl+Z).");
+              showToast("\u2713 Executed Undo (Ctrl+Z)");
+            }
           });
         }
       };
@@ -790,19 +1186,11 @@
           callDaemonAPI("POST", "/control", { action: "purge" }, function () { pollDaemonTelemetry(); });
         } else {
           enqueueExtendScript("(function(){ app.purge(PurgeTarget.ALL_CACHES); return 'ok'; })();", function (err) {
-            if (!err) pushEvent("INFO", "Purged All Memory & Disk Cache.");
+            if (!err) {
+              pushEvent("INFO", "Purged All Memory & Disk Cache.");
+              showToast("\u2713 Purged All Caches");
+            }
           });
-        }
-      };
-
-      document.getElementById("rotateBtn").onclick = function () {
-        try {
-          rotateToken();
-          if (isDaemonClient) {
-            callDaemonAPI("POST", "/control", { action: "log_rotated" }, function () { pollDaemonTelemetry(); });
-          }
-        } catch (e) {
-          pushEvent("ERR", "Token rotation failed: " + e.message);
         }
       };
 
@@ -844,6 +1232,18 @@
         if (!isAuthorized(req)) {
           res.writeHead(401);
           res.end(JSON.stringify({ ok: false, error: "Unauthorized: missing or invalid X-AE-MCP-Token." }));
+          return;
+        }
+
+        if (req.method === "GET" && req.url === "/ping") {
+          res.writeHead(200);
+          res.end(JSON.stringify({
+            ok: true,
+            version: VERSION,
+            bridge: "cep-http",
+            paused: paused,
+            queueDepth: evalQueue.length + (evalRunning ? 1 : 0)
+          }));
           return;
         }
 
@@ -898,15 +1298,13 @@
               var act = String(body.action || "");
               if (act === "pause") {
                 paused = true;
-                pushEvent("WARN", "Bridge PAUSED by user (HTTP 503).");
+                pushEvent("WARN", "Bridge PAUSED (HTTP 503).");
               } else if (act === "resume") {
                 paused = false;
                 pushEvent("INFO", "Bridge RESUMED.");
               } else if (act === "clear_logs") {
                 events = [];
                 pushEvent("INFO", "Log cleared.");
-              } else if (act === "log_rotated") {
-                pushEvent("INFO", "Rotated 256-bit bridge token.");
               } else if (act === "undo") {
                 enqueueExtendScript("(function(){ app.executeCommand(16); return 'ok'; })();", function (err) {
                   if (!err) pushEvent("INFO", "Executed After Effects Undo (Ctrl+Z).");
@@ -1030,8 +1428,6 @@
         if (err && err.code === "EADDRINUSE") {
           // Daemon already owns port 8765 — attach as a live telemetry & control dashboard!
           isDaemonClient = true;
-          roleFooter.textContent = "Role: Live Dashboard -> Daemon :" + PORT;
-          modeSubEl.textContent = "Daemon :" + PORT;
           setStatus("online", "Synced (Daemon)");
           writeBridgeLog("Visible panel attached in live telemetry mode to daemon on port " + PORT);
           pollDaemonTelemetry();
@@ -1043,15 +1439,16 @@
         }
       });
 
+      server.keepAliveTimeout = 60000;
+      server.headersTimeout = 65000;
       server.listen(PORT, HOST, function () {
         isDaemonClient = false;
-        roleFooter.textContent = "Role: Primary Bridge Server :" + PORT;
         setStatus("online", "Secured");
         pushEvent("INFO", "Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT + " (FIFO queue + token auth)");
         writeBridgeLog("Bridge v" + VERSION + " listening on http://" + HOST + ":" + PORT);
         refreshCompInfo(true);
         setInterval(function () {
-          uptimeValEl.textContent = fmtUptime((Date.now() - startedAt) / 1000);
+          uptimeFooterEl.textContent = "Uptime " + fmtUptime((Date.now() - startedAt) / 1000) + " \u00B7 Token Secured";
         }, 1000);
       });
     })();

@@ -18,6 +18,7 @@ Architecture (Dual-Transport Bridge):
    Used for background rendering of saved `.aep` compositions.
 """
 
+import http.client
 import json
 import os
 import re
@@ -25,13 +26,14 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ae_extensions import (
@@ -143,16 +145,27 @@ def get_token_file_path() -> Path:
     return base / "bridge_token.txt"
 
 
+_TOKEN_CACHE: Tuple[Optional[str], int, Optional[str]] = (None, -1, None)
+
+
 def get_or_create_bridge_token() -> str:
-    """Load or generate a per-user 256-bit shared secret for the local CEP HTTP bridge."""
+    """Load or generate a per-user 256-bit shared secret (mtime-cached in memory)."""
+    global _TOKEN_CACHE
     env_tok = os.environ.get("AE_MCP_AUTH_TOKEN", "").strip()
     if env_tok:
         return env_tok
     tok_path = get_token_file_path()
-    if tok_path.exists():
+    try:
+        st = tok_path.stat()
+        cached_path, cached_mtime, cached_tok = _TOKEN_CACHE
+        if cached_tok and cached_path == str(tok_path) and cached_mtime == st.st_mtime_ns:
+            return cached_tok
         existing = tok_path.read_text(encoding="utf-8", errors="ignore").strip()
         if len(existing) >= 32:
+            _TOKEN_CACHE = (str(tok_path), st.st_mtime_ns, existing)
             return existing
+    except FileNotFoundError:
+        pass
     token = secrets.token_hex(32)
     tok_path.write_text(token, encoding="utf-8")
     # Best-effort restrict file permissions to current user on Windows
@@ -169,6 +182,10 @@ def get_or_create_bridge_token() -> str:
             os.chmod(tok_path, 0o600)
     except Exception:
         pass
+    try:
+        _TOKEN_CACHE = (str(tok_path), tok_path.stat().st_mtime_ns, token)
+    except Exception:
+        _TOKEN_CACHE = (str(tok_path), -1, token)
     return token
 
 
@@ -489,7 +506,7 @@ function __agyResolveProperty(layer, propPath) {
 
 def is_afterfx_running() -> bool:
     """Check if the main After Effects GUI process is currently running on Windows."""
-    if check_cep_bridge(timeout=0.35) is not None:
+    if ping_cep_bridge(timeout=0.35) is not None:
         return True
     try:
         # Filter >100 MB working set so orphaned `-r` launcher stubs (~30-50 MB) aren't mistaken for the live AE GUI
@@ -514,27 +531,128 @@ def _is_loopback_bridge_url(url: str) -> bool:
         return False
 
 
-def check_cep_bridge(timeout: float = 0.8) -> Optional[Dict[str, Any]]:
-    """Ping the local CEP HTTP bridge inside After Effects."""
+_PRELUDE_VER = "2.2"
+_BRIDGE_LOCK = threading.Lock()
+_BRIDGE_CONN: Optional[http.client.HTTPConnection] = None
+_BRIDGE_CONN_TARGET: Optional[Tuple[str, int]] = None
+_AE_PRELUDE_WARM: bool = False
+_BATCH_CAPTURE_LOCAL = threading.local()
+
+
+def _bridge_http_request(
+    method: str,
+    path: str,
+    body_bytes: Optional[bytes] = None,
+    timeout: float = 35.0,
+) -> Tuple[int, str]:
+    """Send an HTTP request over a persistent loopback keep-alive socket (auto-reconnects on drop)."""
+    global _BRIDGE_CONN, _BRIDGE_CONN_TARGET
+    parsed = urllib.parse.urlparse(CEP_BRIDGE_URL)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 8765
+    token = get_or_create_bridge_token()
+    headers = {
+        "X-AE-MCP-Token": token,
+        "Connection": "keep-alive",
+    }
+    if body_bytes is not None:
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(body_bytes))
+
+    with _BRIDGE_LOCK:
+        for attempt in range(2):
+            try:
+                if _BRIDGE_CONN is None or _BRIDGE_CONN_TARGET != (host, port):
+                    if _BRIDGE_CONN is not None:
+                        try:
+                            _BRIDGE_CONN.close()
+                        except Exception:
+                            pass
+                    _BRIDGE_CONN = http.client.HTTPConnection(host, port, timeout=timeout)
+                    _BRIDGE_CONN_TARGET = (host, port)
+                else:
+                    _BRIDGE_CONN.timeout = timeout
+                    if _BRIDGE_CONN.sock is not None:
+                        _BRIDGE_CONN.sock.settimeout(timeout)
+
+                _BRIDGE_CONN.request(method, path, body=body_bytes, headers=headers)
+                resp = _BRIDGE_CONN.getresponse()
+                raw = resp.read().decode("utf-8", errors="replace")
+                status = resp.status
+                if resp.will_close:
+                    try:
+                        _BRIDGE_CONN.close()
+                    except Exception:
+                        pass
+                    _BRIDGE_CONN = None
+                return status, raw
+            except Exception:
+                if _BRIDGE_CONN is not None:
+                    try:
+                        _BRIDGE_CONN.close()
+                    except Exception:
+                        pass
+                    _BRIDGE_CONN = None
+                if attempt == 1:
+                    raise
+        raise RuntimeError("CEP bridge connection failed")
+
+
+def ping_cep_bridge(timeout: float = 0.35) -> Optional[Dict[str, Any]]:
+    """Ultra-fast Node-only CEP liveness check (/ping) — never blocks AE's ExtendScript UI thread."""
     if not _is_loopback_bridge_url(CEP_BRIDGE_URL):
         return None
     try:
-        token = get_or_create_bridge_token()
-        req = urllib.request.Request(
-            f"{CEP_BRIDGE_URL}/health",
-            headers={"X-AE-MCP-Token": token},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        status, raw = _bridge_http_request("GET", "/ping", body_bytes=None, timeout=timeout)
+        if status == 200:
+            return json.loads(raw)
+        if status == 404:
+            # Backward-compatible fallback for older bridge panels without /ping
+            return check_cep_bridge(timeout=timeout)
+        return None
     except Exception:
         return None
+
+
+def check_cep_bridge(timeout: float = 0.8) -> Optional[Dict[str, Any]]:
+    """Ping the local CEP HTTP bridge inside After Effects (includes live comp probe)."""
+    if not _is_loopback_bridge_url(CEP_BRIDGE_URL):
+        return None
+    try:
+        status, raw = _bridge_http_request("GET", "/health", body_bytes=None, timeout=timeout)
+        if status == 200:
+            return json.loads(raw)
+        return None
+    except Exception:
+        return None
+
+
+def _build_prelude_install_jsx() -> str:
+    """Install JSX_PRELUDE helpers once into AE's $.global so subsequent calls skip 11 KB of re-parsing."""
+    return f"""(function() {{
+{JSX_PRELUDE}
+    $.global.__agyEscapeStr = __agyEscapeStr;
+    $.global.__agyToJson = __agyToJson;
+    $.global.__agyNormalizeColor = __agyNormalizeColor;
+    $.global.__agyFindComp = __agyFindComp;
+    $.global.__agyFindLayer = __agyFindLayer;
+    $.global.__agyClassifyLayer = __agyClassifyLayer;
+    $.global.__agySerializeLayerSummary = __agySerializeLayerSummary;
+    $.global.__agySerializeCompSummary = __agySerializeCompSummary;
+    $.global.__agyResolveProperty = __agyResolveProperty;
+    try {{
+        app.preferences.savePrefAsBool("Main Pref Section v2", "Pref_WARN_WHEN_RUNNING_SCRIPTS", false);
+    }} catch (_) {{}}
+    $.global.__agyPreludeVer = {_PRELUDE_VER!r};
+    return '{{"ok":true,"preludeCached":"{_PRELUDE_VER}"}}';
+}})();"""
 
 
 def build_wrapped_jsx(
     jsx_body: str,
     undo_name: Optional[str] = None,
     result_file: Optional[Path] = None,
+    use_cached_prelude: bool = False,
 ) -> str:
     """Wrap an ExtendScript body in a safe IIFE with JSON output and optional file write."""
     undo_begin = ""
@@ -562,11 +680,30 @@ def build_wrapped_jsx(
     }} catch (__fe) {{}}
 """
 
+    if use_cached_prelude and result_file is None:
+        prelude_block = (
+            f'    if ($.global.__agyPreludeVer !== "{_PRELUDE_VER}") {{ return \'{{"__agyNeedPrelude":true}}\'; }}\n'
+        )
+    else:
+        prelude_block = f"""{JSX_PRELUDE}
+    if ($.global.__agyPreludeVer !== "{_PRELUDE_VER}") {{
+        $.global.__agyEscapeStr = __agyEscapeStr;
+        $.global.__agyToJson = __agyToJson;
+        $.global.__agyNormalizeColor = __agyNormalizeColor;
+        $.global.__agyFindComp = __agyFindComp;
+        $.global.__agyFindLayer = __agyFindLayer;
+        $.global.__agyClassifyLayer = __agyClassifyLayer;
+        $.global.__agySerializeLayerSummary = __agySerializeLayerSummary;
+        $.global.__agySerializeCompSummary = __agySerializeCompSummary;
+        $.global.__agyResolveProperty = __agyResolveProperty;
+        try {{
+            app.preferences.savePrefAsBool("Main Pref Section v2", "Pref_WARN_WHEN_RUNNING_SCRIPTS", false);
+        }} catch (_) {{}}
+        $.global.__agyPreludeVer = "{_PRELUDE_VER}";
+    }}"""
+
     return f"""(function() {{
-{JSX_PRELUDE}
-    try {{
-        app.preferences.savePrefAsBool("Main Pref Section v2", "Pref_WARN_WHEN_RUNNING_SCRIPTS", false);
-    }} catch (_) {{}}
+{prelude_block}
     {undo_begin}
     var __envelope;
     try {{
@@ -599,54 +736,72 @@ def run_extendscript(
     auto_launch: bool = True,
 ) -> Dict[str, Any]:
     """
-    Execute ExtendScript in After Effects.
-    1. First attempts fast execution over the authenticated CEP HTTP bridge (127.0.0.1:8765)
-       with zero window focus stealing or minimization.
-    2. If CEP HTTP bridge is unreachable, ensures AfterFX.exe is running (launching
-       it if auto_launch=True) and executes via `AfterFX.com -r <script.jsx>`
-       (console wrapper that avoids minimizing After Effects' GUI window).
+    Execute ExtendScript in After Effects (or capture into ae_batch when fusing steps).
+    1. Fast path: persistent keep-alive CEP HTTP Bridge (127.0.0.1:8765) with $.global
+       prelude caching (skips ~11 KB prelude re-parsing & pref writes after call #1).
+    2. Fallback: non-minimizing `AfterFX.com -r <script.jsx>` with SW_HIDE STARTUPINFO.
     """
+    # Thread-safe capture hook used by ae_batch to fuse multiple pure-JSX steps into 1 round trip & 1 undo group
+    capture_bucket = getattr(_BATCH_CAPTURE_LOCAL, "bucket", None)
+    if capture_bucket is not None:
+        capture_bucket.append({"jsx": jsx_body, "undo_name": undo_name, "label": label})
+        return {"ok": True, "result": {"__batchCaptured": True}}
+    return _execute_extendscript_live(
+        jsx_body, undo_name=undo_name, label=label, timeout=timeout, auto_launch=auto_launch
+    )
+
+
+def _execute_extendscript_live(
+    jsx_body: str,
+    undo_name: Optional[str] = None,
+    label: str = "MCP Command",
+    timeout: float = 35.0,
+    auto_launch: bool = True,
+) -> Dict[str, Any]:
+    global _AE_PRELUDE_WARM
+
     # 1. Try fast authenticated CEP HTTP Bridge first (loopback-only token guard)
-    wrapped_http = build_wrapped_jsx(jsx_body, undo_name=undo_name, result_file=None)
+    # Call #1 installs JSX_PRELUDE onto $.global in the same round trip; calls #2+ send only the tiny ~580 B wrapper!
     if _is_loopback_bridge_url(CEP_BRIDGE_URL):
         try:
-            token = get_or_create_bridge_token()
-            payload_bytes = json.dumps({"script": wrapped_http, "label": label}).encode("utf-8")
-            req = urllib.request.Request(
-                f"{CEP_BRIDGE_URL}/eval",
-                data=payload_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-AE-MCP-Token": token,
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    parsed["transport"] = "cep-http"
-                    return parsed
-        except urllib.error.HTTPError as http_err:
-            if http_err.code == 503:
-                return {
-                    "ok": False,
-                    "paused": True,
-                    "error": (
-                        "Antigravity MCP Bridge is currently PAUSED by the user in After Effects. "
-                        "Click 'Resume' in the Antigravity MCP Bridge panel to allow commands again."
-                    ),
-                }
-            if http_err.code in (401, 403):
-                return {
-                    "ok": False,
-                    "error": (
-                        f"CEP HTTP Bridge rejected authentication (HTTP {http_err.code}). "
-                        "Restart After Effects once so it loads the latest bridge token."
-                    ),
-                }
+            for _retry in range(2):
+                wrapped_http = build_wrapped_jsx(
+                    jsx_body,
+                    undo_name=undo_name,
+                    result_file=None,
+                    use_cached_prelude=_AE_PRELUDE_WARM,
+                )
+                payload_bytes = json.dumps({"script": wrapped_http, "label": label}).encode("utf-8")
+                status, raw = _bridge_http_request("POST", "/eval", body_bytes=payload_bytes, timeout=timeout)
+                if status == 503:
+                    return {
+                        "ok": False,
+                        "paused": True,
+                        "error": (
+                            "Antigravity MCP Bridge is currently PAUSED by the user in After Effects. "
+                            "Click 'Resume' in the Antigravity MCP Bridge panel to allow commands again."
+                        ),
+                    }
+                if status in (401, 403):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"CEP HTTP Bridge rejected authentication (HTTP {status}). "
+                            "Restart After Effects once so it loads the latest bridge token."
+                        ),
+                    }
+                if status == 200:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict) and parsed.get("__agyNeedPrelude"):
+                        _AE_PRELUDE_WARM = False
+                        continue
+                    _AE_PRELUDE_WARM = True
+                    if isinstance(parsed, dict):
+                        parsed["transport"] = "cep-http"
+                        return parsed
+                break
         except Exception:
-            pass
+            _AE_PRELUDE_WARM = False
 
     # 2. Fallback to AfterFX.com -r <temp_script.jsx> (avoids GUI minimization caused by AfterFX.exe -r)
     if not AFTERFX_EXE.exists():
@@ -666,12 +821,12 @@ def run_extendscript(
         # Wait for AfterFX & CEP bridge to initialize
         start_wait = time.time()
         while time.time() - start_wait < 30.0:
-            if check_cep_bridge(timeout=0.5):
+            if ping_cep_bridge(timeout=0.35):
                 # CEP bridge came online during launch!
                 return run_extendscript(jsx_body, undo_name=undo_name, label=label, timeout=timeout, auto_launch=False)
             if is_afterfx_running():
                 time.sleep(2.5)
-                if check_cep_bridge(timeout=0.5):
+                if ping_cep_bridge(timeout=0.35):
                     return run_extendscript(jsx_body, undo_name=undo_name, label=label, timeout=timeout, auto_launch=False)
                 break
             time.sleep(0.5)
@@ -1491,7 +1646,10 @@ TOOLS: List[Dict[str, Any]] = [
 
 def handle_tool_call(name: str, args: Dict[str, Any], profile: Optional[str] = None) -> Dict[str, Any]:
     active_p = normalize_profile(profile or ACTIVE_PROFILE)
-    mapped_name, mapped_args, early_err = resolve_merged_tool_call(name, args or {}, active_p)
+    raw_args = args or {}
+    if name == "ae_batch" or (name == "ae_execute_jsx" and isinstance(raw_args.get("steps"), list)):
+        return _execute_batch_steps(raw_args, active_p)
+    mapped_name, mapped_args, early_err = resolve_merged_tool_call(name, raw_args, active_p)
     if early_err is not None:
         return early_err
     if mapped_name is not None:
@@ -1503,6 +1661,214 @@ def handle_tool_call(name: str, args: Dict[str, Any], profile: Optional[str] = N
             "error": f"Tool '{name}' is not enabled in the '{active_p}' profile. Switch to 'normal' or 'full'.",
         }
     return _dispatch_internal_tool(name, args or {})
+
+
+_HYBRID_BATCH_TOOLS = {
+    "ae_status",
+    "ae_launch",
+    "ae_capture_frame",
+    "ae_render_comp",
+    "ae_capture_storyboard",
+    "ae_list_installed_scripts_and_plugins",
+}
+
+
+def _build_fused_batch_jsx(
+    jsx_steps: List[Tuple[int, str, str]],
+    stop_on_error: bool = True,
+    pause_viewer: bool = True,
+) -> str:
+    """Fuse multiple pure-JSX tool steps into ONE ExtendScript IIFE & ONE undo group (with optional viewer draft guard)."""
+    parts = [
+        "var __bRes = [];",
+        "var __bOk = true;",
+        f"var __stopOnErr = {'true' if stop_on_error else 'false'};",
+        "var __prevDraftComp = null, __prevDraftVal = false;",
+    ]
+    if pause_viewer and len(jsx_steps) >= 2:
+        parts.append(
+            "try { app.beginSuppressDialogs(); } catch (_) {}\n"
+            "try { if (app.project && app.project.activeItem && (app.project.activeItem instanceof CompItem)) { "
+            "__prevDraftComp = app.project.activeItem; __prevDraftVal = Boolean(__prevDraftComp.draft3d); "
+            "if (!__prevDraftVal) __prevDraftComp.draft3d = true; } } catch (_) {}"
+        )
+    parts.append("try {")
+    for idx, label, body in jsx_steps:
+        parts.append(
+            f"(function() {{\n"
+            f"  try {{\n"
+            f"    var __r = (function() {{\n{body}\n    }})();\n"
+            f"    __bRes.push({{ step: {idx}, tool: {js_val(label)}, ok: true, result: (__r === undefined ? null : __r) }});\n"
+            f"  }} catch (__e) {{\n"
+            f"    __bOk = false;\n"
+            f"    __bRes.push({{ step: {idx}, tool: {js_val(label)}, ok: false, error: String(__e.message || __e.toString()) }});\n"
+            f"    if (__stopOnErr) throw __e;\n"
+            f"  }}\n"
+            f"}})();"
+        )
+    parts.append("} catch (__batchAbort) {}")
+    if pause_viewer and len(jsx_steps) >= 2:
+        parts.append(
+            "finally {\n"
+            "  if (__prevDraftComp) { try { __prevDraftComp.draft3d = __prevDraftVal; } catch (_) {} }\n"
+            "  try { app.endSuppressDialogs(false); } catch (_) {}\n"
+            "}"
+        )
+    parts.append("return { allSucceeded: __bOk, results: __bRes };")
+    return "\n".join(parts)
+
+
+def _execute_batch_steps(args: Dict[str, Any], active_p: str) -> Dict[str, Any]:
+    """Execute a multi-step tool sequence in minimal round trips (fusing consecutive JSX steps into 1 call & 1 undo group)."""
+    steps = args.get("steps")
+    if not isinstance(steps, list) or len(steps) == 0:
+        return {"ok": False, "error": "steps must be a non-empty array of {tool, args} objects."}
+    if len(steps) > 60:
+        return {"ok": False, "error": "Maximum 60 steps per ae_batch call."}
+
+    stop_on_error = bool(args.get("stopOnError", True))
+    pause_viewer = bool(args.get("pauseViewer", True))
+    batch_undo = str(args.get("undoName") or f"Antigravity Batch ({len(steps)} steps)")
+
+    all_results: List[Dict[str, Any]] = []
+    collected_images: List[Dict[str, Any]] = []
+    pending_jsx: List[Tuple[int, str, str]] = []
+    round_trips = 0
+    aborted = False
+
+    def _flush_pending() -> bool:
+        nonlocal round_trips, aborted
+        if not pending_jsx:
+            return True
+        fused = _build_fused_batch_jsx(pending_jsx, stop_on_error=stop_on_error, pause_viewer=pause_viewer)
+        lbl = f"ae_batch({len(pending_jsx)})"
+        pending_jsx.clear()
+        round_trips += 1
+        res = run_extendscript(fused, undo_name=batch_undo, label=lbl)
+        if not res.get("ok"):
+            all_results.append({"ok": False, "error": res.get("error", "Batch execution failed")})
+            if stop_on_error:
+                aborted = True
+                return False
+            return True
+        inner = res.get("result") or {}
+        sub_res = inner.get("results") if isinstance(inner, dict) else None
+        if isinstance(sub_res, list):
+            all_results.extend(sub_res)
+            if stop_on_error and not inner.get("allSucceeded", True):
+                aborted = True
+                return False
+        return True
+
+    for idx, raw_step in enumerate(steps):
+        if aborted:
+            break
+        if not isinstance(raw_step, dict) or not raw_step.get("tool"):
+            all_results.append({"step": idx, "ok": False, "error": "Each step must be {tool, args?}."})
+            if stop_on_error:
+                aborted = True
+                break
+            continue
+
+        s_tool = str(raw_step["tool"])
+        s_args = raw_step.get("args") or {}
+        if s_tool == "ae_batch" or (s_tool == "ae_execute_jsx" and isinstance(s_args.get("steps"), list)):
+            all_results.append({"step": idx, "tool": s_tool, "ok": False, "error": "Nested ae_batch calls are not allowed."})
+            if stop_on_error:
+                aborted = True
+                break
+            continue
+
+        mapped_name, mapped_args, early_err = resolve_merged_tool_call(s_tool, s_args, active_p)
+        if early_err is not None:
+            all_results.append({"step": idx, "tool": s_tool, "ok": False, "error": early_err.get("error", "Blocked")})
+            if stop_on_error:
+                aborted = True
+                break
+            continue
+        target = mapped_name if mapped_name is not None else s_tool
+        fwd_args = mapped_args if mapped_name is not None else s_args
+        if mapped_name is None and not is_legacy_tool_allowed(target, active_p):
+            all_results.append({
+                "step": idx,
+                "tool": s_tool,
+                "ok": False,
+                "error": f"Tool '{target}' is not enabled in the '{active_p}' profile.",
+            })
+            if stop_on_error:
+                aborted = True
+                break
+            continue
+
+        is_hybrid = target in _HYBRID_BATCH_TOOLS or (
+            target == "ae_set_layer_mask"
+            and str(fwd_args.get("action") or "set").lower() in ("track_subject", "propagate")
+        )
+        if is_hybrid:
+            if not _flush_pending():
+                break
+            round_trips += 1
+            h_res = _dispatch_internal_tool(target, fwd_args)
+            if isinstance(h_res, dict) and "_mcp_images" in h_res:
+                imgs = h_res.pop("_mcp_images", None)
+                if imgs:
+                    collected_images.extend(imgs)
+            step_entry: Dict[str, Any] = {"step": idx, "tool": s_tool, "ok": bool(h_res.get("ok", False))}
+            if step_entry["ok"]:
+                step_entry["result"] = h_res.get("result")
+            else:
+                step_entry["error"] = h_res.get("error", "Step failed")
+            all_results.append(step_entry)
+            if stop_on_error and not step_entry["ok"]:
+                aborted = True
+                break
+            continue
+
+        # Pure-JSX tool: capture its generated ExtendScript without executing yet so consecutive steps fuse!
+        bucket: List[Dict[str, Any]] = []
+        _BATCH_CAPTURE_LOCAL.bucket = bucket
+        try:
+            dry_res = _dispatch_internal_tool(target, fwd_args)
+        finally:
+            _BATCH_CAPTURE_LOCAL.bucket = None
+
+        if len(bucket) == 1:
+            pending_jsx.append((idx, s_tool, bucket[0]["jsx"]))
+        elif len(bucket) > 1:
+            for sub_j in bucket:
+                pending_jsx.append((idx, s_tool, sub_j["jsx"]))
+        else:
+            # Tool returned directly without ExtendScript (e.g. validation error)
+            step_entry = {"step": idx, "tool": s_tool, "ok": bool(dry_res.get("ok", False))}
+            if step_entry["ok"]:
+                step_entry["result"] = dry_res.get("result")
+            else:
+                step_entry["error"] = dry_res.get("error", "Step failed")
+            all_results.append(step_entry)
+            if stop_on_error and not step_entry["ok"]:
+                aborted = True
+                break
+
+    if not aborted:
+        _flush_pending()
+
+    all_ok = all(bool(r.get("ok", False)) for r in all_results) and len(all_results) > 0
+    out: Dict[str, Any] = {
+        "ok": all_ok,
+        "result": {
+            "totalStepsRequested": len(steps),
+            "stepsExecuted": len(all_results),
+            "fusedRoundTrips": round_trips,
+            "allSucceeded": all_ok,
+            "results": all_results,
+        },
+    }
+    if collected_images:
+        out["_mcp_images"] = collected_images
+    if not all_ok:
+        first_err = next((r.get("error") for r in all_results if not r.get("ok")), "One or more batch steps failed.")
+        out["error"] = str(first_err)
+    return out
 
 
 def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1605,7 +1971,7 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         save_path = args.get("savePath")
         jsx = f"""
         var proj = app.newProject();
-        var savePath = {js_val(savePath)};
+        var savePath = {js_val(save_path)};
         if (savePath) {{
             var f = new File(savePath);
             proj.save(f);
@@ -2245,6 +2611,8 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if (pvt === PropertyValueType.TwoD) easeDim = 2;
         else if (pvt === PropertyValueType.ThreeD) easeDim = 3;
 
+        var timesBatch = [];
+        var valsBatch = [];
         for (var i = 0; i < kfs.length; i++) {{
             var kf = kfs[i];
             var t = Number(kf.time);
@@ -2254,7 +2622,13 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             }} else if ((pvt === PropertyValueType.COLOR) || (prop.name.toLowerCase().indexOf("color") !== -1)) {{
                 val = __agyNormalizeColor(val, [1, 1, 1]);
             }}
-            prop.setValueAtTime(t, val);
+            timesBatch.push(t);
+            valsBatch.push(val);
+        }}
+        if (timesBatch.length > 1) {{
+            prop.setValuesAtTimes(timesBatch, valsBatch);
+        }} else if (timesBatch.length === 1) {{
+            prop.setValueAtTime(timesBatch[0], valsBatch[0]);
         }}
 
         for (var j = 0; j < kfs.length; j++) {{
@@ -2488,12 +2862,20 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         var t = (args.time !== undefined && args.time !== null) ? Number(args.time) : comp.time;
         var outFile = new File({js_val(str(out_file))});
         if (outFile.exists) outFile.remove();
-        var methodUsed = "saveFrameToPng";
+        var origRes = comp.resolutionFactor;
+        var useDraft = (args.draftResolution === undefined) ? (comp.width >= 2560) : Boolean(args.draftResolution);
         try {{
+            if (useDraft) {{
+                try {{ comp.resolutionFactor = (comp.width >= 3840) ? [4, 4] : [2, 2]; }} catch (_) {{}}
+            }}
             if (typeof comp.saveFrameToPng === "function") {{
                 comp.saveFrameToPng(t, outFile);
             }}
-        }} catch (_) {{}}
+        }} finally {{
+            if (useDraft) {{
+                try {{ comp.resolutionFactor = origRes; }} catch (_) {{}}
+            }}
+        }}
         return {{
             compName: comp.name,
             time: t,
@@ -2830,6 +3212,9 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         else if (textJust == ParagraphJustification.RIGHT_JUSTIFY) textOffset -= textBox.width;
         var textStartPos = [textPos[0] + textOffset, textPos[1], textPos.length > 2 ? textPos[2] : 0];
         var createdLayers = [];
+        var __prevDraftDec = Boolean(comp.draft3d);
+        try {{ comp.draft3d = true; }} catch (_) {{}}
+        try {{
 
         if (splitMode === "words") {{
             var words = textString.split(/\\s+/);
@@ -2838,6 +3223,7 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 var word = words[wordId];
                 if (!word) continue;
                 var newLayer = layer.duplicate();
+                newLayer.selected = false;
                 newLayer.name = word;
                 if (useExpr) {{
                     var animator = newLayer.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator");
@@ -2862,6 +3248,7 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 var line = lines[lineId];
                 if (!line) continue;
                 var newLayer2 = layer.duplicate();
+                newLayer2.selected = false;
                 newLayer2.name = line;
                 if (useExpr) {{
                     var animator2 = newLayer2.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator");
@@ -2887,6 +3274,7 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                     continue;
                 }}
                 var newLayer3 = layer.duplicate();
+                newLayer3.selected = false;
                 newLayer3.name = ch;
                 if (useExpr) {{
                     var animator3 = newLayer3.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator");
@@ -2901,6 +3289,9 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 }}
                 createdLayers.push(__agySerializeLayerSummary(newLayer3));
             }}
+        }}
+        }} finally {{
+            try {{ comp.draft3d = __prevDraftDec; }} catch (_) {{}}
         }}
         layer.enabled = false;
         return {{
@@ -2950,7 +3341,9 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         return run_extendscript(jsx, undo_name="Apply Preset", label="ae_apply_preset")
 
     if name == "ae_execute_jsx":
-        code = args["code"]
+        code = args.get("code")
+        if not code:
+            return {"ok": False, "error": "Provide either 'code' (ES3 ExtendScript) or 'steps' (batch array)."}
         undo_name = args.get("undoName", "Antigravity Script")
         return run_extendscript(code, undo_name=undo_name, label="ae_execute_jsx")
 

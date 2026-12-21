@@ -588,6 +588,10 @@ function positionAnimated(lyr) {
     return p.numKeys > 0;
 }
 
+var __prevDraft3dLayout = Boolean(comp.draft3d);
+try { comp.draft3d = true; } catch (_) {}
+var arranged = [];
+try {
 if (args.sourceLayer !== undefined && args.sourceLayer !== null && args.sourceLayer !== "") {
     var src = __agyFindLayer(comp, args.sourceLayer);
     if (src.locked) throw new Error("Source layer '" + src.name + "' is locked.");
@@ -596,6 +600,7 @@ if (args.sourceLayer !== undefined && args.sourceLayer !== null && args.sourceLa
     targets.push(src);
     for (var d = 1; d < pts.length; d++) {
         var dup = src.duplicate();
+        dup.selected = false;
         var num = d + 1;
         dup.name = __agyUniqueLayerName(comp, src.name + " " + (num < 10 ? "0" : "") + num);
         targets.push(dup);
@@ -626,7 +631,6 @@ if (facing === "camera" && args.ensureCamera !== false) {
     if (ci.created) createdCamera = ci.camera.name;
 }
 
-var arranged = [];
 for (var t = 0; t < targets.length && t < pts.length; t++) {
     var lyr = targets[t];
     if (lyr === ctrl) continue;
@@ -646,9 +650,19 @@ for (var t = 0; t < targets.length && t < pts.length; t++) {
         try { lyr.autoOrient = AutoOrientType.CAMERA_OR_POINT_OF_INTEREST; } catch (_) {}
     } else {
         try { lyr.autoOrient = AutoOrientType.NO_AUTO_ORIENT; } catch (_) {}
-        tr.property("ADBE Orientation").expression = "lookAt(" + __agyArr(pts[t].position) + ", " + __agyArr(pts[t].lookAt) + ");";
+        // Bake AE's exact lookAt() orientation statically so 0 expressions run per frame during render!
+        var oriProp = tr.property("ADBE Orientation");
+        oriProp.expression = "lookAt(" + __agyArr(pts[t].position) + ", " + __agyArr(pts[t].lookAt) + ");";
+        try {
+            var bakedOri = oriProp.value;
+            oriProp.expression = "";
+            oriProp.setValue(bakedOri);
+        } catch (_) {}
     }
     arranged.push(lyr);
+}
+} finally {
+    try { comp.draft3d = __prevDraft3dLayout; } catch (_) {}
 }
 
 var names = [];
@@ -701,7 +715,10 @@ function shadeColor(c, f) {
 var renderer = "";
 try { renderer = String(comp.renderer); } catch (_) {}
 
+var __prevDraft3dShape = Boolean(comp.draft3d);
+try { comp.draft3d = true; } catch (_) {}
 var built = [];
+try {
 for (var i = 0; i < faces.length; i++) {
     var f = faces[i];
     var lyr = comp.layers.addShape();
@@ -740,13 +757,22 @@ for (var i = 0; i < faces.length; i++) {
     fill.property("ADBE Vector Fill Color").setValue(shadeColor(baseCol, Number(f.shade)));
 
     if (f.lookAt) {
-        tr.property("ADBE Orientation").expression = "lookAt(" + __agyArr(f.position) + ", " + __agyArr(f.lookAt) + ");";
+        var fOri = tr.property("ADBE Orientation");
+        fOri.expression = "lookAt(" + __agyArr(f.position) + ", " + __agyArr(f.lookAt) + ");";
+        try {
+            var bakedFaceOri = fOri.value;
+            fOri.expression = "";
+            fOri.setValue(bakedFaceOri);
+        } catch (_) {}
     } else {
         tr.property("ADBE Rotate X").setValue(f.rotation[0]);
         tr.property("ADBE Rotate Y").setValue(f.rotation[1]);
         tr.property("ADBE Rotate Z").setValue(f.rotation[2]);
     }
     built.push(lyr);
+}
+} finally {
+    try { comp.draft3d = __prevDraft3dShape; } catch (_) {}
 }
 
 var names = [];

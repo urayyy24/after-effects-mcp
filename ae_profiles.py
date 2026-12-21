@@ -40,15 +40,15 @@ LIGHTWEIGHT_LEGACY_TOOLS: Set[str] = {
     "ae_modify_layer", "ae_precompose_layers", "ae_center_anchor_point", "ae_get_layer_properties",
     "ae_set_transform", "ae_set_keyframes", "ae_get_keyframes", "ae_set_expression",
     "ae_apply_effect", "ae_manage_effects", "ae_set_layer_mask",
-    "ae_capture_frame", "ae_render_comp", "ae_execute_jsx",
+    "ae_capture_frame", "ae_render_comp", "ae_execute_jsx", "ae_batch",
 }
 
 NORMAL_EXTRA_LEGACY_TOOLS: Set[str] = {
     "ae_version_up_project", "ae_organize_project", "ae_undo_redo_and_cache",
-    "ae_set_time_and_playback", "ae_manage_markers", "ae_audit_comp_layout",
+    "ae_set_time_and_playback", "ae_manage_markers", "ae_audit_comp_layout", "ae_optimize_comp_render",
     "ae_add_custom_shape_path", "ae_add_item_to_comp",
     "ae_batch_set_layer_properties", "ae_align_and_distribute", "ae_sequence_layers", "ae_name_my_mess",
-    "ae_retime_keyframes", "ae_apply_motion_preset", "ae_apply_bezier_curve", "ae_apply_ease_and_wizz",
+    "ae_retime_keyframes", "ae_apply_motion_preset", "ae_apply_bezier_curve", "ae_apply_ease_and_wizz", "ae_bake_expressions",
     "ae_apply_preset", "ae_list_installed_scripts_and_plugins", "ae_run_installed_script",
     "ae_set_text_style", "ae_add_text_animator", "ae_decompose_text", "ae_text_field_effector",
     "ae_add_shape_modifiers", "ae_trace_to_paths", "ae_manage_audio",
@@ -122,7 +122,7 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
     ))
 
     # 2. ae_comp
-    comp_actions = ["list", "create", "details", "modify"] + ([] if is_lite else ["time_playback", "markers", "audit"])
+    comp_actions = ["list", "create", "details", "modify"] + ([] if is_lite else ["time_playback", "markers", "audit", "optimize_render"])
     comp_props: Dict[str, Any] = {
         "action": {"type": "string", "enum": comp_actions},
         "compName": {"type": "string"},
@@ -135,23 +135,30 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
     }
     if not is_lite:
         comp_props.update({
-            "time": {"type": "number", "description": "time_playback/markers: seconds."},
+            "time": {"type": "number"},
             "workAreaStart": {"type": "number"},
             "workAreaDuration": {"type": "number"},
             "compMotionBlur": {"type": "boolean"},
             "shutterAngle": {"type": "number"},
-            "layer": {"description": "time_playback(splitAtTime)/markers: optional layer."},
+            "layer": {"description": "splitAtTime/markers layer."},
             "splitAtTime": {"type": "number"},
             "subAction": {"type": "string", "description": "markers: list|add|add_batch|add_bpm_grid|clear."},
             "comment": {"type": "string"},
-            "bpm": {"type": "number", "description": "markers(add_bpm_grid): BPM."},
-            "markers": {"type": "array", "description": "markers(add_batch): [{time,comment?,duration?,label?}]."},
-            "titleSafePercent": {"type": "number", "description": "audit: margin % (default 10)."},
-            "checkOverlaps": {"type": "boolean", "description": "audit: flag overlapping text/shapes."},
+            "bpm": {"type": "number"},
+            "markers": {"type": "array", "description": "[{time,comment?,duration?,label?}]."},
+            "titleSafePercent": {"type": "number"},
+            "checkOverlaps": {"type": "boolean"},
+            "resolution": {"type": "string", "enum": ["full", "half", "third", "quarter"], "description": "optimize_render."},
+            "draft3d": {"type": "boolean"},
+            "replaceGaussianWithFastBoxBlur": {"type": "boolean"},
+            "muteHeavyEffectsForPreview": {"type": "boolean"},
+            "toggleProxies": {"type": "string", "enum": ["enable", "disable"]},
+            "bitsPerChannel": {"type": "integer", "enum": [8, 16, 32]},
+            "switchToClassic3D": {"type": "boolean"},
         })
     tools.append(_tool(
         "ae_comp",
-        "Manage compositions: list, create, details, modify" + ("" if is_lite else ", time_playback, markers/BPM grid, layout audit") + ".",
+        "Manage compositions: list, create, details, modify" + ("" if is_lite else ", time_playback, markers/BPM grid, audit, optimize_render") + ".",
         comp_props,
         ["action"],
     ))
@@ -287,7 +294,7 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
     ))
 
     # 6. ae_animate
-    anim_actions = ["set_keyframes", "get_keyframes", "set_expression"] + ([] if is_lite else ["retime", "motion_preset", "bezier", "ease_and_wizz"])
+    anim_actions = ["set_keyframes", "get_keyframes", "set_expression"] + ([] if is_lite else ["retime", "motion_preset", "bezier", "ease_and_wizz", "bake_expressions"])
     anim_props: Dict[str, Any] = {
         "action": {"type": "string", "enum": anim_actions},
         "compName": {"type": "string"},
@@ -299,26 +306,29 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
     }
     if not is_lite:
         anim_props.update({
-            "offsetSeconds": {"type": "number", "description": "retime: time shift sec."},
-            "timeScale": {"type": "number", "description": "retime: speed multiplier (>0)."},
+            "offsetSeconds": {"type": "number"},
+            "timeScale": {"type": "number"},
             "anchor": {"type": "string", "enum": ["first", "center", "last"]},
-            "reverse": {"type": "boolean", "description": "retime: reverse keys & swap ease."},
+            "reverse": {"type": "boolean"},
             "keyIndices": {"type": "array", "items": {"type": "integer"}},
-            "preset": {"type": "string", "description": "motion_preset: pop_in|pop_out|fade_in|fade_out|slide_in_left|slide_in_right|slide_in_up|slide_in_down|zoom_in_blur|spin_in|bounce_drop|float_idle|pulse_idle|glitch_flicker|typewriter|trim_draw_on."},
+            "preset": {"type": "string", "description": "pop_in|pop_out|fade_in|fade_out|slide_in_left|slide_in_right|slide_in_up|slide_in_down|zoom_in_blur|spin_in|bounce_drop|float_idle|pulse_idle|glitch_flicker|typewriter|trim_draw_on."},
             "startTime": {"type": "number"},
+            "endTime": {"type": "number"},
             "duration": {"type": "number"},
             "intensity": {"type": "number"},
-            "curve": {"type": "string", "description": "bezier/ease_and_wizz curve name (e.g. easeOutExpo, expo, elastic, bounce, back)."},
-            "bezier": {"type": "array", "items": {"type": "number"}, "description": "bezier: [x1,y1,x2,y2]."},
-            "direction": {"type": "string", "enum": ["in", "out", "inout"], "description": "ease_and_wizz."},
-            "keys": {"type": "string", "enum": ["all", "start-and-end", "start-only", "end-only"], "description": "ease_and_wizz."},
-            "curvaceous": {"type": "boolean", "description": "ease_and_wizz."},
+            "curve": {"type": "string", "description": "easeOutExpo|expo|elastic|bounce|back."},
+            "bezier": {"type": "array", "items": {"type": "number"}},
+            "direction": {"type": "string", "enum": ["in", "out", "inout"]},
+            "keys": {"type": "string", "enum": ["all", "start-and-end", "start-only", "end-only"]},
+            "curvaceous": {"type": "boolean"},
+            "sampleStep": {"type": "integer", "description": "bake_expressions: frame step."},
+            "clearExpression": {"type": "boolean"},
         })
     tools.append(_tool(
         "ae_animate",
-        "Animate properties: set_keyframes, get_keyframes, set_expression" + ("" if is_lite else ", retime, motion_preset, bezier curve, ease_and_wizz") + ".",
+        "Animate: set_keyframes, get_keyframes, set_expression" + ("" if is_lite else ", retime, motion_preset, bezier, ease_and_wizz, bake_expressions") + ".",
         anim_props,
-        ["action", "layer"],
+        ["action"],
     ))
 
     # 7. ae_effect
@@ -423,15 +433,17 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
         ["action"],
     ))
 
-    # 10. ae_execute_jsx (all profiles — tiny escape hatch)
+    # 10. ae_execute_jsx (all profiles — raw ES3 ExtendScript OR multi-step fused batch runner)
     tools.append(_tool(
         "ae_execute_jsx",
-        "Run raw ES3 ExtendScript inside After Effects (return any value for JSON output).",
+        "Run raw ES3 ExtendScript ('code') OR fuse a multi-step 'steps' batch [{tool,args}] into 1 AE round trip & 1 undo group.",
         {
             "code": {"type": "string", "description": "ES3 ExtendScript body."},
+            "steps": {"type": "array", "description": "Batch [{tool,args}] fused into 1 call."},
+            "stopOnError": {"type": "boolean"},
+            "pauseViewer": {"type": "boolean"},
             "undoName": {"type": "string"},
         },
-        ["code"],
     ))
 
     if is_lite:
@@ -749,11 +761,12 @@ def resolve_merged_tool_call(
             "time_playback": "ae_set_time_and_playback",
             "markers": "ae_manage_markers",
             "audit": "ae_audit_comp_layout",
+            "optimize_render": "ae_optimize_comp_render",
         }
         target = mapping.get(act)
         if not target:
             return None, a, {"ok": False, "error": f"Unknown ae_comp action '{act}'."}
-        if p == "lightweight" and act in ("time_playback", "markers", "audit"):
+        if p == "lightweight" and act in ("time_playback", "markers", "audit", "optimize_render"):
             return None, a, {"ok": False, "error": f"ae_comp action '{act}' requires 'normal' or 'full' profile."}
         if act == "modify" and "name" in a and "newName" not in a:
             a["newName"] = a.pop("name")
@@ -839,11 +852,12 @@ def resolve_merged_tool_call(
             "motion_preset": "ae_apply_motion_preset",
             "bezier": "ae_apply_bezier_curve",
             "ease_and_wizz": "ae_apply_ease_and_wizz",
+            "bake_expressions": "ae_bake_expressions",
         }
         target = mapping.get(act)
         if not target:
             return None, a, {"ok": False, "error": f"Unknown ae_animate action '{act}'."}
-        if p == "lightweight" and act in ("retime", "motion_preset", "bezier", "ease_and_wizz"):
+        if p == "lightweight" and act in ("retime", "motion_preset", "bezier", "ease_and_wizz", "bake_expressions"):
             return None, a, {"ok": False, "error": f"ae_animate action '{act}' requires 'normal' or 'full' profile."}
         return target, a, None
 
