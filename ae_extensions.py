@@ -2042,8 +2042,14 @@ def handle_extra_tool(
         if (!times || times.length === 0) {{
             times = [];
             var n = {js_val(num_frames)};
-            var start = comp.workAreaStart;
-            var span = Math.max(0.001, comp.workAreaDuration - comp.frameDuration);
+            var maxT = Math.max(0, comp.duration - comp.frameDuration);
+            var start = (args.startTime !== undefined && args.startTime !== null)
+                ? Math.max(0, Math.min(maxT, Number(args.startTime)))
+                : comp.workAreaStart;
+            var end = (args.endTime !== undefined && args.endTime !== null)
+                ? Math.max(start, Math.min(maxT, Number(args.endTime)))
+                : Math.min(maxT, comp.workAreaStart + comp.workAreaDuration - comp.frameDuration);
+            var span = Math.max(0.0, end - start);
             for (var i = 0; i < n; i++) {{
                 var frac = (n === 1) ? 0.5 : (i / (n - 1));
                 times.push(Number((start + span * frac).toFixed(4)));
@@ -2063,6 +2069,10 @@ def handle_extra_tool(
                 var f = new File(frameDir + "/frame_" + j + ".png");
                 if (f.exists) f.remove();
                 comp.saveFrameToPng(t, f);
+                // Brief yield so AE's async PNG writer does not drop rapid back-to-back tiles
+                if (j + 1 < times.length) {{
+                    try {{ $.sleep(60); }} catch (_) {{}}
+                }}
                 captured.push({{ time: t, path: f.fsName }});
             }}
         }} finally {{
@@ -2075,13 +2085,22 @@ def handle_extra_tool(
             return res
 
         frames_meta = res.get("result", {}).get("frames", [])
-        # Wait briefly for PNG writes to flush
+        # Wait cleanly for all async PNG writes to flush completely (verify PNG IEND trailer)
         frame_pairs: List[Tuple[float, Path]] = []
+        deadline_all = time.time() + max(6.0, len(frames_meta) * 1.5)
         for entry in frames_meta:
             fp = Path(entry["path"])
-            for _ in range(20):
-                if fp.exists() and fp.stat().st_size > 0:
-                    break
+            while time.time() < deadline_all:
+                try:
+                    if fp.exists():
+                        sz = fp.stat().st_size
+                        if sz > 32:
+                            with open(fp, "rb") as _pf:
+                                _pf.seek(max(0, sz - 24))
+                                if b"IEND" in _pf.read(24):
+                                    break
+                except OSError:
+                    pass
                 time.sleep(0.1)
             frame_pairs.append((float(entry["time"]), fp))
 

@@ -393,9 +393,11 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
             "keyframeMode": {"type": "string", "enum": ["hold", "smooth_aligned"]},
             "resampleVertices": {"type": "integer"},
             "temporalSmooth": {"type": "number"},
-            "engine": {"type": "string", "enum": ["auto", "grabcut_flow", "onnx"]},
-            "style": {"type": "string", "enum": ["anime", "general"]},
+            "engine": {"type": "string", "enum": ["auto", "onnx", "grabcut_flow"]},
+            "style": {"type": "string", "enum": ["auto", "anime", "general"]},
+            "quality": {"type": "string", "enum": ["high", "fast"]},
             "modelPath": {"type": "string"},
+            "afterCutBehavior": {"type": "string", "enum": ["unmask", "collapse"]},
             "maxFrames": {"type": "integer"},
             "previewOnly": {"type": "boolean"},
         })
@@ -436,10 +438,10 @@ def get_profile_tools(profile: str) -> List[Dict[str, Any]]:
     # 10. ae_execute_jsx (all profiles — raw ES3 ExtendScript OR multi-step fused batch runner)
     tools.append(_tool(
         "ae_execute_jsx",
-        "Run raw ES3 ExtendScript ('code') OR fuse a multi-step 'steps' batch [{tool,args}] into 1 AE round trip & 1 undo group.",
+        "Run ES3 ExtendScript ('code', auto undo-wrapped) or fused 'steps' batch [{tool,args}].",
         {
-            "code": {"type": "string", "description": "ES3 ExtendScript body."},
-            "steps": {"type": "array", "description": "Batch [{tool,args}] fused into 1 call."},
+            "code": {"type": "string", "description": "ES3 body (no begin/endUndoGroup)."},
+            "steps": {"type": "array", "description": "Batch [{tool,args}]."},
             "stopOnError": {"type": "boolean"},
             "pauseViewer": {"type": "boolean"},
             "undoName": {"type": "string"},

@@ -128,6 +128,9 @@ class TestAfterEffectsMCP(unittest.TestCase):
             REPO_DIR / "ae_roadmap_3d.py",
             REPO_DIR / "ae_roadmap_fx.py",
             REPO_DIR / "ae_roadmap_paths.py",
+            REPO_DIR / "addons" / "anime-mask" / "ae_roto_mask.py",
+            REPO_DIR / "addons" / "anime-mask" / "install_addon.py",
+            REPO_DIR / "addons" / "anime-mask" / "README.md",
             REPO_DIR / "install.py",
             REPO_DIR / "README.md",
             REPO_DIR / "INSTALL.md",
@@ -137,6 +140,8 @@ class TestAfterEffectsMCP(unittest.TestCase):
         ]
         pii_pattern = re.compile(r"C:[\\/]+Users[\\/]+[A-Za-z0-9._-]+|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}")
         for fp in files_to_scan:
+            if not fp.exists():
+                continue
             content = fp.read_text(encoding="utf-8")
             match = pii_pattern.search(content)
             self.assertIsNone(match, f"Potential personal path or secret in {fp.name}: {match.group(0) if match else ''}")
@@ -877,19 +882,19 @@ class TestAfterEffectsMCP(unittest.TestCase):
         ae_extensions.handle_extra_tool("ae_set_text_style", {"layer": 1, "addBackgroundBox": True}, mock_run, server.IPC_TEMP_DIR)
         self.assertIn("sourceText.numKeys > 0", captured["ae_set_text_style"])
 
-        # 6. Anime mask add-on: batched setValuesAtTimes, Fast Box Blur, exact FFT cyclic alignment
+        # 6. Anime mask add-on (when installed): batched setValuesAtTimes, Fast Box Blur, exact FFT cyclic alignment
         ae_roto_mask = server._load_anime_mask_addon()
-        self.assertIsNotNone(ae_roto_mask)
-        self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
-        self.assertIn("ADBE Box Blur2", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
-        self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_MANAGE_MASKS)
-        if ae_roto_mask.HAS_CV2:
-            import math
-            prev = [(100.0 * math.cos(2 * math.pi * i / 32), 100.0 * math.sin(2 * math.pi * i / 32)) for i in range(32)]
-            shifted = prev[11:] + prev[:11]
-            aligned = ae_roto_mask._align_ring_to_previous(shifted, prev)
-            max_err = max(math.hypot(aligned[i][0] - prev[i][0], aligned[i][1] - prev[i][1]) for i in range(32))
-            self.assertLess(max_err, 1e-6)
+        if ae_roto_mask is not None:
+            self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+            self.assertIn("ADBE Box Blur2", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+            self.assertIn("setValuesAtTimes", ae_roto_mask.JSX_MANAGE_MASKS)
+            if ae_roto_mask.HAS_CV2:
+                import math
+                prev = [(100.0 * math.cos(2 * math.pi * i / 32), 100.0 * math.sin(2 * math.pi * i / 32)) for i in range(32)]
+                shifted = prev[11:] + prev[:11]
+                aligned = ae_roto_mask._align_ring_to_previous(shifted, prev)
+                max_err = max(math.hypot(aligned[i][0] - prev[i][0], aligned[i][1] - prev[i][1]) for i in range(32))
+                self.assertLess(max_err, 1e-6)
 
     def test_wave2_batch_bake_dis_and_gpu_optimizations(self):
         # 1. Zero-block CEP Bridge /ping endpoint, helper & redesigned Tools/Logs UI
@@ -1032,6 +1037,7 @@ class TestAfterEffectsMCP(unittest.TestCase):
                     fg_points=[[114, 95]],
                     bg_points=[[15, 15]],
                     propagate="both",
+                    engine="grabcut_flow",
                     style="anime",
                     output_mode="ae_mask",
                     keyframe_mode="hold",
@@ -1041,6 +1047,332 @@ class TestAfterEffectsMCP(unittest.TestCase):
                 self.assertGreaterEqual(len(res_bi["maskFrames"][0]["shapes"]), 1)
                 self.assertGreaterEqual(len(res_bi["maskFrames"][5]["shapes"]), 1)
                 Path(res_bi["previewPath"]).unlink(missing_ok=True)
+
+    def test_mask_v2_precomp_cadence_neural_holes_and_storyboard(self):
+        # 1. Storyboard honors startTime/endTime + PNG IEND flush check in server.py and ae_extensions.py (always runs!)
+        captured_sb = {}
+
+        def mock_sb_run(jsx, **kw):
+            captured_sb["jsx"] = jsx
+            return {"ok": True, "result": {"compName": "Comp 1", "compDuration": 20.0, "startTime": 1.0, "endTime": 7.0, "frames": []}}
+
+        ae_extensions.handle_extra_tool(
+            "ae_capture_storyboard",
+            {"startTime": 1.0, "endTime": 7.0, "frameCount": 6},
+            mock_sb_run,
+            server.IPC_TEMP_DIR,
+        )
+        self.assertIn("args.startTime", captured_sb["jsx"])
+        self.assertIn("args.endTime", captured_sb["jsx"])
+        self.assertIn("$.sleep", captured_sb["jsx"])
+        srv_src = (Path(__file__).resolve().parent.parent / "server.py").read_text(encoding="utf-8")
+        ext_src = (Path(__file__).resolve().parent.parent / "ae_extensions.py").read_text(encoding="utf-8")
+        self.assertIn('b"IEND"', srv_src)
+        self.assertIn('b"IEND"', ext_src)
+
+        ae_roto_mask = server._load_anime_mask_addon()
+        if ae_roto_mask is None:
+            return
+
+        # 2. Direct Precomp support in JSX templates + affine coordinate transform
+        self.assertIn("instanceof CompItem", ae_roto_mask.JSX_PROBE_LAYER_SOURCE)
+        self.assertIn("precomp_passthrough", ae_roto_mask.JSX_PROBE_LAYER_SOURCE)
+        self.assertIn("precomp_render", ae_roto_mask.JSX_PROBE_LAYER_SOURCE)
+        self.assertIn("saveFrameToPng", ae_roto_mask.JSX_RENDER_PRECOMP_FRAMES)
+        self.assertIn("afterCutBehavior", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+        self.assertIn("unmask", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+        self.assertIn("firstFrameTime", ae_roto_mask.JSX_APPLY_ROTO_RESULT)
+
+        # Affine transform check: 50% scale + [240, 135] offset
+        shp_in = [{
+            "vertices": [[100.0, 200.0], [300.0, 200.0], [200.0, 400.0]],
+            "inTangents": [[-10.0, 0.0], [0.0, -10.0], [10.0, 0.0]],
+            "outTangents": [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0]],
+            "closed": True,
+            "isHole": False,
+        }]
+        shp_out = ae_roto_mask._transform_shapes_affine(shp_in, sx=0.5, sy=0.5, ox=240.0, oy=135.0)
+        self.assertEqual(shp_out[0]["vertices"][0], [290.0, 235.0])
+        self.assertEqual(shp_out[0]["inTangents"][0], [-5.0, 0.0])
+
+        # 2b. SOTA BiRefNet-ToonOut & BEN2 model presets + fast IS-Net quality tier
+        self.assertIn("birefnet-toonout", ae_roto_mask.MODEL_PRESETS)
+        self.assertIn("ben2", ae_roto_mask.MODEL_PRESETS)
+        self.assertIn("birefnet-general", ae_roto_mask.MODEL_PRESETS)
+        self.assertIn("isnet-anime", ae_roto_mask.MODEL_PRESETS)
+        self.assertIn("isnet-general", ae_roto_mask.MODEL_PRESETS)
+        if ae_roto_mask.HAS_ORT:
+            mp_hi, tag_hi = ae_roto_mask._resolve_onnx_model(None, style="anime", quality="high", auto_download=False)
+            if mp_hi:
+                self.assertIn(tag_hi, ("birefnet-toonout", "isnet-anime"))
+            mp_fast, tag_fast = ae_roto_mask._resolve_onnx_model(None, style="anime", quality="fast", auto_download=False)
+            if mp_fast:
+                self.assertEqual(tag_fast, "isnet-anime")
+
+        if ae_roto_mask.HAS_CV2:
+            import cv2, numpy as np
+
+            # 3. Inner hole preservation + smooth curved Bezier handles (zero jagged polygons!)
+            donut = np.zeros((200, 200), dtype=np.uint8)
+            cv2.circle(donut, (100, 100), 75, 255, -1)
+            cv2.circle(donut, (100, 100), 14, 0, -1)  # ~615 px = 1.54% of frame
+            filled = ae_roto_mask._fill_small_holes(donut)  # default max_hole_ratio=0.0012
+            self.assertEqual(int(filled[100, 100]), 0)  # real hole preserved!
+            shapes_h, _ = ae_roto_mask.alpha_to_ae_contours(filled.astype(np.float32) / 255.0, include_holes=True)
+            self.assertEqual(len(shapes_h), 2)
+            self.assertFalse(shapes_h[0]["isHole"])
+            self.assertTrue(shapes_h[1]["isHole"])
+            curved = sum(
+                1 for it, ot in zip(shapes_h[0]["inTangents"], shapes_h[0]["outTangents"])
+                if abs(it[0]) > 1e-3 or abs(it[1]) > 1e-3 or abs(ot[0]) > 1e-3 or abs(ot[1]) > 1e-3
+            )
+            self.assertGreater(curved, len(shapes_h[0]["vertices"]) * 0.7)
+
+            with tempfile.TemporaryDirectory() as td:
+                # 4. Automatic dead-frame cadence detection: stepped anime vs smooth continuous 3D CGI
+                v_stepped = Path(td) / "stepped_anime.mp4"
+                vw_s = cv2.VideoWriter(str(v_stepped), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (240, 180))
+                for x in [70, 70, 70, 95, 95, 95, 120, 120, 120]:  # animated on 3s
+                    fr = np.full((180, 240, 3), (225, 215, 200), dtype=np.uint8)
+                    cv2.rectangle(fr, (x - 24, 45), (x + 24, 145), (50, 70, 220), -1)
+                    vw_s.write(fr)
+                vw_s.release()
+
+                v_cont = Path(td) / "smooth_3d.mp4"
+                vw_c = cv2.VideoWriter(str(v_cont), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (240, 180))
+                for i in range(9):  # moves smoothly every single frame (no dead frames!)
+                    fr = np.full((180, 240, 3), (225, 215, 200), dtype=np.uint8)
+                    x = 50 + i * 16
+                    cv2.rectangle(fr, (x - 24, 45), (x + 24, 145), (50, 70, 220), -1)
+                    vw_c.write(fr)
+                vw_c.release()
+
+                # Preview-only cadence check on both videos!
+                prev_s = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(v_stepped), rect=[40, 35, 70, 120], preview_only=True, engine="grabcut_flow", style="auto"
+                )
+                self.assertEqual(prev_s["detectedCadence"], "stepped_anime")
+                self.assertTrue(prev_s["hasHeldDeadFrames"])
+                self.assertTrue(prev_s["deadFrameCompactionWouldRun"])
+                Path(prev_s["previewPath"]).unlink(missing_ok=True)
+
+                prev_c = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(v_cont), rect=[20, 35, 70, 120], preview_only=True, engine="grabcut_flow", style="auto"
+                )
+                self.assertEqual(prev_c["detectedCadence"], "continuous")
+                self.assertFalse(prev_c["hasHeldDeadFrames"])
+                self.assertFalse(prev_c["deadFrameCompactionWouldRun"])
+                Path(prev_c["previewPath"]).unlink(missing_ok=True)
+
+                # Full auto-cadence track on stepped anime -> dead-frame compaction automatically ON!
+                res_s = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(v_stepped),
+                    rect=[40, 35, 70, 120],
+                    fg_points=[[70, 95]],
+                    bg_points=[[15, 15]],
+                    propagate="forward",
+                    engine="grabcut_flow",
+                    style="auto",
+                    remove_dead_frames=None,
+                )
+                self.assertEqual(res_s["detectedCadence"], "stepped_anime")
+                self.assertTrue(res_s["deadFrameCompactionApplied"])
+                self.assertGreaterEqual(res_s["duplicateFramesCut"], 4)
+                self.assertEqual(len(res_s["maskFrames"]), 9)
+                Path(res_s["previewPath"]).unlink(missing_ok=True)
+
+                # Full auto-cadence track on smooth 3D -> dead-frame compaction automatically OFF!
+                res_c = ae_roto_mask.run_subject_roto_tracking(
+                    source_path=str(v_cont),
+                    rect=[20, 35, 70, 120],
+                    fg_points=[[50, 95]],
+                    bg_points=[[15, 15]],
+                    propagate="forward",
+                    engine="grabcut_flow",
+                    style="auto",
+                    remove_dead_frames=None,
+                )
+                self.assertEqual(res_c["detectedCadence"], "continuous")
+                self.assertFalse(res_c["deadFrameCompactionApplied"])
+                self.assertEqual(res_c["duplicateFramesCut"], 0)
+                self.assertEqual(res_c["uniqueLiveFrames"], 9)
+                Path(res_c["previewPath"]).unlink(missing_ok=True)
+
+                # 5. End-to-end Precomp passthrough + Precomp render routing: masks applied directly on Precomp layer!
+                precomp_calls = []
+
+                def mock_precomp_passthrough(jsx, **kw):
+                    lbl = kw.get("label", "")
+                    precomp_calls.append((lbl, jsx))
+                    if lbl == "ae_mask_probe_source":
+                        return {
+                            "ok": True,
+                            "result": {
+                                "compName": "Main Comp",
+                                "compFps": 24.0,
+                                "compStartTime": 0.0,
+                                "compInPoint": 0.0,
+                                "compOutPoint": 0.375,
+                                "stretch": 100.0,
+                                "layerName": "Precomp 1",
+                                "sourceMode": "precomp_passthrough",
+                                "isPrecomp": True,
+                                "sourcePath": str(v_stepped),
+                                "sourceWidth": 240,
+                                "sourceHeight": 180,
+                                "targetWidth": 480,
+                                "targetHeight": 360,
+                                "srcStartSec": 0.0,
+                                "srcEndSec": 0.375,
+                                "innerStartTime": 0.0,
+                                "innerStretch": 100.0,
+                                "innerTransform": {"scale": [200.0, 200.0], "anchor": [120.0, 90.0], "position": [240.0, 180.0]},
+                            },
+                        }
+                    if lbl == "ae_mask_track_subject":
+                        return {"ok": True, "result": {"layer": "Precomp 1", "outputMode": "ae_mask"}}
+                    return {"ok": True, "result": {}}
+
+                pc_out = ae_roto_mask.handle_roto_mask_action(
+                    {
+                        "action": "track_subject",
+                        "compName": "Main Comp",
+                        "layer": 1,
+                        "rect": [80, 70, 140, 240],
+                        "fgPoints": [[140, 190]],
+                        "bgPoints": [[30, 30]],
+                        "propagate": "forward",
+                        "engine": "grabcut_flow",
+                        "returnInlinePreview": False,
+                    },
+                    mock_precomp_passthrough,
+                )
+                self.assertTrue(pc_out["ok"])
+                self.assertEqual(pc_out["result"]["sourceMode"], "precomp_passthrough")
+                self.assertEqual(pc_out["result"]["layer"], "Precomp 1")
+                self.assertEqual(pc_out["result"]["detectedCadence"], "stepped_anime")
+                self.assertTrue(pc_out["result"]["deadFrameCompactionApplied"])
+                call_labels = [c[0] for c in precomp_calls]
+                self.assertIn("ae_mask_probe_source", call_labels)
+                self.assertIn("ae_mask_track_subject", call_labels)
+                Path(pc_out["result"]["previewPath"]).unlink(missing_ok=True)
+
+                # Complex precomp_render path: exports temp PNGs, tracks, scales to Precomp res, cleans temp dir!
+                render_dir_seen = []
+
+                def mock_precomp_render(jsx, **kw):
+                    lbl = kw.get("label", "")
+                    if lbl == "ae_mask_probe_source":
+                        return {
+                            "ok": True,
+                            "result": {
+                                "compName": "Main Comp",
+                                "compFps": 24.0,
+                                "compStartTime": 0.0,
+                                "compInPoint": 0.0,
+                                "compOutPoint": 2.0 / 24.0,
+                                "stretch": 100.0,
+                                "layerName": "Complex Precomp",
+                                "sourceMode": "precomp_render",
+                                "isPrecomp": True,
+                                "targetWidth": 480,
+                                "targetHeight": 360,
+                            },
+                        }
+                    if lbl == "ae_mask_render_precomp":
+                        import re as _re
+                        m = _re.search(r'"frameDir"\s*:\s*"([^"]+)"', jsx)
+                        self.assertIsNotNone(m)
+                        fdir = Path(m.group(1))
+                        render_dir_seen.append(fdir)
+                        frames_meta = []
+                        for k in range(3):
+                            fp = fdir / f"pc_{k:05d}.png"
+                            fr = np.full((180, 240, 3), (225, 215, 200), dtype=np.uint8)
+                            x = 70 + k * 20
+                            cv2.rectangle(fr, (x - 24, 45), (x + 24, 145), (50, 70, 220), -1)
+                            cv2.imwrite(str(fp), fr)
+                            frames_meta.append({"path": str(fp), "compTime": round(k / 24.0, 5)})
+                        return {"ok": True, "result": {"frames": frames_meta}}
+                    if lbl == "ae_mask_track_subject":
+                        return {"ok": True, "result": {"layer": "Complex Precomp", "outputMode": "ae_mask"}}
+                    return {"ok": True, "result": {}}
+
+                pr_out = ae_roto_mask.handle_roto_mask_action(
+                    {
+                        "action": "track_subject",
+                        "compName": "Main Comp",
+                        "layer": 1,
+                        "rect": [80, 70, 140, 240],
+                        "fgPoints": [[140, 190]],
+                        "bgPoints": [[30, 30]],
+                        "propagate": "forward",
+                        "engine": "grabcut_flow",
+                        "returnInlinePreview": False,
+                    },
+                    mock_precomp_render,
+                )
+                self.assertTrue(pr_out["ok"])
+                self.assertEqual(pr_out["result"]["sourceMode"], "precomp_render")
+                self.assertEqual(pr_out["result"]["layer"], "Complex Precomp")
+                self.assertEqual(pr_out["result"]["originalFrameCount"], 3)
+                self.assertEqual(len(render_dir_seen), 1)
+                self.assertFalse(render_dir_seen[0].exists())  # temp PNG dir cleaned up!
+                Path(pr_out["result"]["previewPath"]).unlink(missing_ok=True)
+
+    def test_nested_undo_group_guard(self):
+        # 1. Inner beginUndoGroup / endUndoGroup calls (including nested parens) are stripped to void 0,
+        #    while string literals and comments are preserved verbatim!
+        raw_user_jsx = """
+        // app.beginUndoGroup("commented out")
+        /* app.endUndoGroup(); */
+        var msg = "app.beginUndoGroup('in string')";
+        app.beginUndoGroup("Inner (" + (1 + 2) + ")");
+        try {
+            var x = 1;
+        } finally {
+            app.endUndoGroup();
+        }
+        return msg;
+        """
+        cleaned, count = server._strip_nested_undo_groups(raw_user_jsx)
+        self.assertEqual(count, 2)
+        self.assertIn('// app.beginUndoGroup("commented out")', cleaned)
+        self.assertIn('/* app.endUndoGroup(); */', cleaned)
+        self.assertIn('"app.beginUndoGroup(\'in string\')"', cleaned)
+        self.assertIn("void 0;", cleaned)
+
+        # 2. build_wrapped_jsx emits exactly 1 real beginUndoGroup + 1 real endUndoGroup inside finally
+        wrapped = server.build_wrapped_jsx(
+            'app.beginUndoGroup("Nested"); throw new Error("Object is invalid"); app.endUndoGroup();',
+            undo_name="Outer Undo",
+            use_cached_prelude=True,
+        )
+        self.assertEqual(wrapped.count("app.beginUndoGroup("), 1)
+        self.assertEqual(wrapped.count("app.endUndoGroup("), 1)
+        self.assertIn("finally {", wrapped)
+        self.assertIn("__undoOpen = false;", wrapped)
+
+        # 3. ae_execute_jsx hoists raw beginUndoGroup even when undoName="" is passed, while read-only skips undo
+        seen_undo = []
+
+        def mock_run(jsx, **kw):
+            seen_undo.append(kw.get("undo_name"))
+            return {"ok": True, "result": None}
+
+        with unittest.mock.patch.object(server, "run_extendscript", side_effect=mock_run):
+            server.handle_tool_call(
+                "ae_execute_jsx",
+                {"code": 'app.beginUndoGroup("Oops"); app.endUndoGroup();', "undoName": ""},
+                profile="full",
+            )
+            server.handle_tool_call(
+                "ae_execute_jsx",
+                {"code": "return app.project.numItems;", "undoName": ""},
+                profile="full",
+            )
+        self.assertEqual(seen_undo[0], "MCP Script")
+        self.assertEqual(seen_undo[1], "")
 
 
 if __name__ == "__main__":

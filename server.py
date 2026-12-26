@@ -57,14 +57,19 @@ from ae_profiles import (
 import importlib.util as _importlib_util
 
 _ANIME_ADDON_MOD = None
+_ANIME_ADDON_MTIME: int = -1
 
 
 def _load_anime_mask_addon():
-    """Dynamically load optional addons/anime-mask/ae_roto_mask.py without requiring OpenCV in core."""
-    global _ANIME_ADDON_MOD
+    """Dynamically load optional addons/anime-mask/ae_roto_mask.py with automatic mtime hot-reload."""
+    global _ANIME_ADDON_MOD, _ANIME_ADDON_MTIME
     if not is_anime_mask_addon_available():
         return None
-    if _ANIME_ADDON_MOD is not None:
+    try:
+        cur_mtime = ANIME_MASK_ADDON_FILE.stat().st_mtime_ns
+    except OSError:
+        cur_mtime = -1
+    if _ANIME_ADDON_MOD is not None and cur_mtime == _ANIME_ADDON_MTIME:
         return _ANIME_ADDON_MOD
     spec = _importlib_util.spec_from_file_location("ae_addon_anime_mask", str(ANIME_MASK_ADDON_FILE))
     if spec is None or spec.loader is None:
@@ -72,6 +77,7 @@ def _load_anime_mask_addon():
     mod = _importlib_util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     _ANIME_ADDON_MOD = mod
+    _ANIME_ADDON_MTIME = cur_mtime
     return mod
 
 ACTIVE_PROFILE: str = normalize_profile(os.environ.get("AE_MCP_PROFILE", "full"))
@@ -648,18 +654,110 @@ def _build_prelude_install_jsx() -> str:
 }})();"""
 
 
+_UNDO_CALL_RE = re.compile(r"app\s*\.\s*(?:beginUndoGroup|endUndoGroup)\s*\(")
+
+
+def _strip_nested_undo_groups(code: str) -> Tuple[str, int]:
+    """
+    Neutralize inner `app.beginUndoGroup(...)` / `app.endUndoGroup()` calls outside strings & comments.
+    After Effects does NOT support nested undo groups and corrupts its in-memory undo stack if an inner
+    beginUndoGroup() is left unclosed on error. Replacing with `void 0` preserves valid ES3 syntax everywhere.
+    """
+    if "beginUndoGroup" not in code and "endUndoGroup" not in code:
+        return code, 0
+
+    out: List[str] = []
+    n = len(code)
+    i = 0
+    stripped = 0
+
+    def _skip_string(idx: int) -> int:
+        quote = code[idx]
+        idx += 1
+        while idx < n:
+            ch = code[idx]
+            if ch == "\\":
+                idx += 2
+                continue
+            if ch == quote:
+                return idx + 1
+            idx += 1
+        return n
+
+    def _skip_line_comment(idx: int) -> int:
+        nl = code.find("\n", idx + 2)
+        return n if nl == -1 else nl + 1
+
+    def _skip_block_comment(idx: int) -> int:
+        end = code.find("*/", idx + 2)
+        return n if end == -1 else end + 2
+
+    while i < n:
+        ch = code[i]
+        if ch in ('"', "'"):
+            j = _skip_string(i)
+            out.append(code[i:j])
+            i = j
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = code[i + 1]
+            if nxt == "/":
+                j = _skip_line_comment(i)
+                out.append(code[i:j])
+                i = j
+                continue
+            if nxt == "*":
+                j = _skip_block_comment(i)
+                out.append(code[i:j])
+                i = j
+                continue
+
+        if ch == "a" and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in ("_", "$", "."))):
+            m = _UNDO_CALL_RE.match(code, i)
+            if m:
+                j = m.end()
+                depth = 1
+                while j < n and depth > 0:
+                    c2 = code[j]
+                    if c2 in ('"', "'"):
+                        j = _skip_string(j)
+                        continue
+                    if c2 == "/" and j + 1 < n and code[j + 1] == "/":
+                        j = _skip_line_comment(j)
+                        continue
+                    if c2 == "/" and j + 1 < n and code[j + 1] == "*":
+                        j = _skip_block_comment(j)
+                        continue
+                    if c2 == "(":
+                        depth += 1
+                    elif c2 == ")":
+                        depth -= 1
+                    j += 1
+                if depth == 0:
+                    out.append("void 0")
+                    stripped += 1
+                    i = j
+                    continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out), stripped
+
+
 def build_wrapped_jsx(
     jsx_body: str,
     undo_name: Optional[str] = None,
     result_file: Optional[Path] = None,
     use_cached_prelude: bool = False,
 ) -> str:
-    """Wrap an ExtendScript body in a safe IIFE with JSON output and optional file write."""
+    """Wrap an ExtendScript body in a safe IIFE with JSON output, balanced undo guard, and optional file write."""
     undo_begin = ""
     undo_end = ""
     if undo_name:
+        jsx_body, _ = _strip_nested_undo_groups(jsx_body)
         undo_begin = f'var __undoOpen = false; try {{ app.beginUndoGroup({js_val(str(undo_name))}); __undoOpen = true; }} catch (_) {{}}\n'
-        undo_end = 'if (__undoOpen) { try { app.endUndoGroup(); } catch (_) {} }\n'
+        undo_end = 'if (__undoOpen) { __undoOpen = false; try { app.endUndoGroup(); } catch (_) {} }\n'
 
     file_write_block = ""
     if result_file is not None:
@@ -711,15 +809,15 @@ def build_wrapped_jsx(
 {jsx_body}
         }};
         var __res = __userFn();
-        {undo_end}
         __envelope = {{ ok: true, result: (__res === undefined ? null : __res) }};
     }} catch (__err) {{
-        {undo_end}
         __envelope = {{
             ok: false,
             error: String(__err.message || __err.toString()),
             line: __err.line || null
         }};
+    }} finally {{
+        {undo_end}
     }}
     var __jsonOut = __agyToJson(__envelope);
 {file_write_block}
@@ -2884,15 +2982,24 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         }};
         """
         res = run_extendscript(jsx, label="ae_capture_frame")
-        # Wait briefly in case saveFrameToPng finishes asynchronously
-        for _ in range(15):
-            if out_file.exists() and out_file.stat().st_size > 0:
-                break
-            time.sleep(0.15)
+        # Wait cleanly until AE finishes flushing the full PNG (verify PNG IEND trailer, not just 0-byte stub)
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            try:
+                if out_file.exists():
+                    sz = out_file.stat().st_size
+                    if sz > 32:
+                        with open(out_file, "rb") as _pf:
+                            _pf.seek(max(0, sz - 24))
+                            if b"IEND" in _pf.read(24):
+                                break
+            except OSError:
+                pass
+            time.sleep(0.1)
         if isinstance(res.get("result"), dict):
             res["result"]["exists"] = out_file.exists()
             res["result"]["sizeBytes"] = out_file.stat().st_size if out_file.exists() else 0
-        if args.get("returnInlineImage", True) and out_file.exists():
+        if args.get("returnInlineImage", True) and out_file.exists() and out_file.stat().st_size > 0:
             img_block = encode_image_for_mcp(out_file)
             if img_block:
                 res["_mcp_images"] = [img_block]
@@ -3344,7 +3451,11 @@ def _dispatch_internal_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         code = args.get("code")
         if not code:
             return {"ok": False, "error": "Provide either 'code' (ES3 ExtendScript) or 'steps' (batch array)."}
-        undo_name = args.get("undoName", "Antigravity Script")
+        undo_name = args.get("undoName", "MCP Script")
+        # If caller explicitly disabled undoName ("") but wrote raw beginUndoGroup/endUndoGroup in code,
+        # hoist into the guarded outer undo group so thrown errors can never leave AE's undo stack unbalanced.
+        if not undo_name and ("beginUndoGroup" in code or "endUndoGroup" in code):
+            undo_name = "MCP Script"
         return run_extendscript(code, undo_name=undo_name, label="ae_execute_jsx")
 
     extra_result = handle_extra_tool(name, args, run_extendscript, IPC_TEMP_DIR)
